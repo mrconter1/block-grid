@@ -1,13 +1,15 @@
 """Block Grid - a 250x250 tile world with a player you can walk around, and
-Claude (via OpenRouter) running around in it. Click Claude to chat.
+Claude (via OpenRouter) running around in it. Talk in the proximity chat:
+whoever is within earshot hears you.
 
 Controls:
     WASD / arrow keys   walk
     Shift               run
     Mouse wheel         zoom
+    T / Enter           open the chat (Enter send, Esc cancel)
     Click Claude        open the chat
     G                   toggle grid lines
-    Esc                 close the chat / quit
+    Esc                 quit
 """
 
 import ctypes
@@ -15,13 +17,14 @@ import os
 import sys
 import time
 
-from chat import ChatPanel
+from chat import HEAR_RADIUS, MUTED, ChatLog
 from llm import ChatSession, load_env
 from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
                    Wanderer, describe_surroundings, generate_world, shade)
 
 TILE_MIN, TILE_MAX = 8, 64
 NPC_NAME = "Claude"
+PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
 NPC_COLOR = (90, 150, 255)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,7 +96,7 @@ class WorldView:
         self.char_tex = {}
         label_font = pygame.font.SysFont("segoeui", 15, bold=True)
         self.labels = {}
-        for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to chat"):
+        for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to talk"):
             surf = label_font.render(text, True, (255, 255, 255))
             box = pygame.Surface((surf.get_width() + 12, surf.get_height() + 2), pygame.SRCALPHA)
             box.fill((0, 0, 0, 150))
@@ -148,7 +151,7 @@ class Hud:
         self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
         self.font = pygame.font.SysFont("consolas", 18)
         self.help = Texture.from_surface(renderer, self.font.render(
-            f"WASD/arrows walk  Shift run  wheel zoom  click {NPC_NAME} to chat  G grid  Esc quit",
+            f"WASD/arrows walk  Shift run  wheel zoom  T chat  G grid  Esc quit",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
@@ -167,8 +170,9 @@ class Hud:
 def system_prompt(world, player, npc):
     dist = ((player.x - npc.x) ** 2 + (player.y - npc.y) ** 2) ** 0.5
     return f"""You are {NPC_NAME}, a character living inside "Block Grid", a small top-down 2D game.
-You are the blue square; the person chatting with you is the player, the red square. You were
-running around the world when they walked up and clicked on you to talk.
+You are the blue square. The player, {PLAYER_NAME}, is the red square. You were running around
+the world when they spoke to you in the proximity chat: everyone within {HEAR_RADIUS:.0f} blocks
+hears what is said, like in Minecraft.
 
 The world is {GRID_W}x{GRID_H} square blocks of grass, dirt, sand, water and stone. Water and stone
 are solid; nobody can walk through them. Coordinates are in blocks, x grows to the right
@@ -179,7 +183,7 @@ Right now:
 - The player is at x {player.x:.0f}, y {player.y:.0f}, {dist:.0f} blocks away.
 
 Talk like a curious, friendly inhabitant of this little world, in the player's language.
-The chat window is small, so keep replies short and conversational (one to four sentences)
+Your reply is shown in a speech bubble and a one-line chat log, so keep replies short and conversational (one to four sentences)
 unless asked for more. Plain text only: no markdown headings, tables or bullet lists."""
 
 
@@ -217,7 +221,17 @@ def main():
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
     npc = Wanderer(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
     session = ChatSession()
-    chat = ChatPanel(pygame, renderer, NPC_NAME, session.model)
+    chat = ChatLog(pygame, renderer)
+
+    def speak(speaker, name, color, text):
+        """Say something out loud: a bubble over the speaker, a log line if the
+        player is within earshot, and Claude hears it if it is within earshot."""
+        chat.bubble(id(speaker), text)
+        if speaker is player or ((speaker.x - player.x) ** 2 + (speaker.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
+            chat.add(name, text, color)
+        if speaker is player:
+            if ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
+                session.send(text, system_prompt(world, player, npc))
     tile = 32
     show_grid = True
     hand_cursor = False
@@ -254,14 +268,9 @@ def main():
                 running = False
                 continue
             if chat.is_open:
-                result = chat.handle_event(event, session.busy)
+                result = chat.handle_event(event)
                 if isinstance(result, tuple):
-                    action, text = result
-                    if action == "close":
-                        chat.close()
-                    elif action == "send":
-                        chat.add("user", text)
-                        session.send(text, system_prompt(world, player, npc))
+                    speak(player, PLAYER_NAME, PLAYER_COLOR, result[1])
                 if result:
                     continue
             if event.type == pygame.KEYDOWN:
@@ -269,6 +278,8 @@ def main():
                     running = False
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
+                elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
+                    chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 if npc.contains((mx + cam_x) / tile, (my + cam_y) / tile):
@@ -277,10 +288,11 @@ def main():
                 tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
 
         for kind, value in session.poll():
-            if kind == "delta":
-                chat.append_stream(value)
+            if kind == "done":
+                speak(npc, NPC_NAME, NPC_COLOR, session.messages[-1]["content"])
             elif kind == "error":
-                chat.add("error", value)
+                chat.add(None, f"{NPC_NAME} could not answer: {value}", MUTED)
+        chat.end_frame()
 
         if not chat.is_open:
             keys = pygame.key.get_pressed()
@@ -294,27 +306,28 @@ def main():
                 norm = (dx * dx + dy * dy) ** 0.5
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
         # Claude stands still while you talk to it
-        npc.update(world, dt, player, paused=chat.is_open)
+        npc.update(world, dt, player, paused=session.busy)
 
         # camera centred on the player, in whole pixels so tiles stay crisp
         cam_x = int(player.x * tile) - sw // 2
         cam_y = int(player.y * tile) - sh // 2
         mx, my = pygame.mouse.get_pos()
-        hovering = (not chat.rect.collidepoint(mx, my) or not chat.is_open) and \
-            npc.contains((mx + cam_x) / tile, (my + cam_y) / tile)
+        hovering = npc.contains((mx + cam_x) / tile, (my + cam_y) / tile)
         if hovering != hand_cursor:
             pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
             hand_cursor = hovering
 
         view.draw_world(cam_x, cam_y, tile, show_grid)
-        view.draw_character(player, cam_x, cam_y, tile, PLAYER_COLOR)
-        cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering or chat.is_open)
+        pcx, ptop = view.draw_character(player, cam_x, cam_y, tile, PLAYER_COLOR)
+        cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering)
         view.draw_label(f"{NPC_NAME}  ..." if session.busy else
-                        "click to chat" if hovering and not chat.is_open else NPC_NAME, cx, top)
+                        "click to talk" if hovering else NPC_NAME, cx, top)
+        chat.draw_bubble(id(player), pcx, ptop - 4)
+        chat.draw_bubble(id(npc), cx, top - 26)
         fps = 1 / refresh if refresh else 0
         hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}   tile {int(player.x)},{int(player.y)}"
                  f"   zoom {tile}px   {fps:.0f} fps", now)
-        chat.draw(session.busy)
+        chat.draw()
         work = time.perf_counter() - now
         renderer.present()
 
