@@ -18,3 +18,8 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 | Mouse wheel | zoom |
 | G | toggle grid lines |
 | Esc | quit |
+
+## Performance
+
+Drawn on the GPU (SDL2 renderer, Direct3D 11, vsync). The world is one 250x250 texture scaled by the GPU, so a frame costs about 1 ms of CPU at any zoom.
+`python game.py --bench` sweeps every zoom level while running diagonally and reports frame times and missed refreshes.
