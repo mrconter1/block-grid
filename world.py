@@ -1,6 +1,5 @@
 """The block world and the characters walking around in it."""
 
-import math
 import random
 
 GRID_W = GRID_H = 250
@@ -117,41 +116,3 @@ class Character:
     def contains(self, x, y, margin=0.25):
         half = CHAR_SIZE / 2 + margin
         return abs(x - self.x) <= half and abs(y - self.y) <= half
-
-
-class Wanderer(Character):
-    """Runs around on its own: random headings, short pauses, and it drifts
-    back towards the player when it has wandered too far away."""
-
-    LEASH = 20.0  # tiles
-
-    def __init__(self, x, y, seed=None):
-        super().__init__(x, y)
-        self.rng = random.Random(seed)
-        self.heading = (0.0, 0.0)
-        self.timer = 0.0
-        self.speed = WALK_SPEED * 0.8
-
-    def pick_heading(self, home):
-        if self.rng.random() < 0.25:
-            self.heading = (0.0, 0.0)
-            self.timer = self.rng.uniform(0.5, 2.0)
-            return
-        angle = self.rng.uniform(0, 2 * math.pi)
-        dist = math.hypot(home.x - self.x, home.y - self.y)
-        if dist > self.LEASH:
-            towards = math.atan2(home.y - self.y, home.x - self.x)
-            angle = towards + self.rng.uniform(-0.6, 0.6)
-        self.heading = (math.cos(angle), math.sin(angle))
-        self.timer = self.rng.uniform(1.0, 3.5)
-        self.speed = self.rng.choice((WALK_SPEED * 0.6, WALK_SPEED, RUN_SPEED * 0.8))
-
-    def update(self, world, dt, home, paused=False):
-        if paused:
-            return
-        self.timer -= dt
-        if self.timer <= 0:
-            self.pick_heading(home)
-        hx, hy = self.heading
-        if (hx or hy) and not self.move(world, hx * self.speed * dt, hy * self.speed * dt):
-            self.pick_heading(home)

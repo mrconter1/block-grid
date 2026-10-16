@@ -20,7 +20,8 @@ import time
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from llm import ChatSession, load_env
 from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
-                   Wanderer, describe_surroundings, generate_world, shade)
+                   describe_surroundings, generate_world, shade)
+from body import Body
 
 TILE_MIN, TILE_MAX = 8, 64
 NPC_NAME = "Claude"
@@ -94,6 +95,8 @@ class WorldView:
                     px[x, y] = shade(TILE_COLORS[world[y][x]], x, y)
         self.world_tex = Texture.from_surface(renderer, base)
         self.char_tex = {}
+        self.status_font = pygame.font.SysFont("segoeui", 13)
+        self.status_tex, self.status_key = None, None
         label_font = pygame.font.SysFont("segoeui", 15, bold=True)
         self.labels = {}
         for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to talk"):
@@ -136,6 +139,17 @@ class WorldView:
         px, py = int(char.x * tile) - cam_x, int(char.y * tile) - cam_y
         tex.draw(None, pg.Rect(px - size // 2, py - size // 2, size, size))
         return px, py - size // 2
+
+    def draw_status(self, text, cx, top):
+        """Small caption below a character (top = its bottom edge) saying what it is doing."""
+        if self.status_key != text:
+            surf = self.status_font.render(text[:60], True, (255, 255, 255))
+            box = self.pygame.Surface((surf.get_width() + 10, surf.get_height()), self.pygame.SRCALPHA)
+            box.fill((0, 0, 0, 130))
+            box.blit(surf, (5, 0))
+            self.status_tex, self.status_key = self.Texture.from_surface(self.renderer, box), text
+        tex = self.status_tex
+        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
 
     def draw_label(self, text, cx, bottom):
         tex = self.labels[text]
@@ -219,7 +233,13 @@ def main():
     view = WorldView(pygame, renderer, world)
     hud = Hud(pygame, renderer)
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
-    npc = Wanderer(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
+    npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
+    body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
+    sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
+    game_time = 0.0
+    if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
+        path = sys.argv[sys.argv.index("--program") + 1]
+        body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
     session = ChatSession()
     chat = ChatLog(pygame, renderer)
 
@@ -306,7 +326,13 @@ def main():
                 norm = (dx * dx + dy * dy) ** 0.5
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
         # Claude stands still while you talk to it
-        npc.update(world, dt, player, paused=session.busy)
+        game_time += dt
+        body.tick(dt, game_time)
+        while not body.said.empty():
+            speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
+        while not body.events.empty():
+            kind, run, detail = body.events.get()
+            chat.add(None, f"[{NPC_NAME}] program '{run.description}' {kind}" + (f": {detail}" if detail else ""), MUTED)
 
         # camera centred on the player, in whole pixels so tiles stay crisp
         cam_x = int(player.x * tile) - sw // 2
@@ -322,6 +348,8 @@ def main():
         cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering)
         view.draw_label(f"{NPC_NAME}  ..." if session.busy else
                         "click to talk" if hovering else NPC_NAME, cx, top)
+        if body.description:
+            view.draw_status(body.description, cx, top + int(CHAR_SIZE * tile))
         chat.draw_bubble(id(player), pcx, ptop - 4)
         chat.draw_bubble(id(npc), cx, top - 26)
         fps = 1 / refresh if refresh else 0
