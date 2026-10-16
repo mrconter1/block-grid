@@ -90,7 +90,11 @@ class Brain:
                     break
                 failed = False
                 for call in calls:
-                    result = self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
+                    try:
+                        result = self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
+                    except Exception as e:  # one broken tool call must not cost the whole turn
+                        log.exception("tool %s raised", call["function"]["name"])
+                        result = f"error: {type(e).__name__}: {e}"
                     failed = failed or result.startswith("error")
                     self.history.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if not failed:
