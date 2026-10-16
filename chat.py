@@ -9,6 +9,10 @@ import ctypes
 import sys
 import time
 
+import gamelog
+
+log = gamelog.get("chat")
+
 HEAR_RADIUS = 24.0   # blocks; you only hear (and are heard by) characters this close
 LINE_LIFE = 10.0     # seconds a log line stays visible while the chat is closed
 FADE = 1.5           # seconds of fade-out at the end of that
@@ -83,6 +87,8 @@ class ChatLog:
 
     def add(self, speaker, text, color):
         """Append one message to the log. speaker=None for system lines."""
+        if not speaker:
+            log.info("system: %s", text)
         pg = self.pg
         width = 640
         prefix = f"<{speaker}> " if speaker else ""

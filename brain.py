@@ -12,7 +12,10 @@ import json
 import queue
 import threading
 
+import gamelog
 import llm
+
+log = gamelog.get("brain")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -52,6 +55,7 @@ class Brain:
         self.busy = False
 
     def notify(self, text):
+        log.info("event queued: %s", text.splitlines()[0] if text else text)
         self.pending.append(text)
 
     def update(self, status_fn):
@@ -67,12 +71,17 @@ class Brain:
 
     def _think(self, content):
         mark = len(self.history)
+        log.info("wake (%d messages of history):\n%s", len(self.history), gamelog.indent(content))
         try:
             self.history.append({"role": "user", "content": content})
             for _ in range(MAX_ROUNDS):
                 msg = llm.complete([{"role": "system", "content": self.system_prompt}] + self.history,
                                    tools=self.tools)
                 calls = msg.get("tool_calls") or []
+                if msg.get("content"):
+                    log.info("thought:\n%s", gamelog.indent(msg["content"]))
+                if not calls:
+                    log.info("no tool calls, back to sleep")
                 entry = {"role": "assistant", "content": msg.get("content") or ""}
                 if calls:
                     entry["tool_calls"] = calls
@@ -89,6 +98,7 @@ class Brain:
             self._trim()
         except Exception as e:
             del self.history[mark:]  # forget the half-finished turn; the events are lost
+            log.exception("thinking failed, events dropped")
             self.actions.put(("error", str(e)))
         finally:
             self.busy = False
@@ -97,7 +107,19 @@ class Brain:
         try:
             args = json.loads(raw_args)
         except json.JSONDecodeError as e:
+            log.warning("tool %s: bad JSON arguments: %s", name, raw_args)
             return f"error: arguments are not valid JSON ({e})"
+        code = args.pop("code", None) if isinstance(args, dict) else None
+        log.info("tool %s %s%s", name, json.dumps(args, ensure_ascii=False),
+                 f"\n{gamelog.indent(code)}" if code else "")
+        if code is not None:
+            args["code"] = code
+        result = self._dispatch(name, args)
+        if result.startswith("error"):
+            log.warning("tool %s -> %s", name, result)
+        return result
+
+    def _dispatch(self, name, args):
         if name == "say":
             self.actions.put(("say", str(args.get("text", ""))))
             return "said"

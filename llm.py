@@ -2,8 +2,13 @@
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
+
+import gamelog
+
+log = gamelog.get("llm")
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "anthropic/claude-sonnet-5.5"
@@ -39,6 +44,8 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
     }
     if tools:
         payload["tools"] = tools
+    payload["usage"] = {"include": True}  # OpenRouter adds tokens and cost to the response
+    started = time.perf_counter()
     req = urllib.request.Request(
         API_URL,
         data=json.dumps(payload).encode("utf-8"),
@@ -57,9 +64,18 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
             body = json.loads(body)["error"]["message"]
         except Exception:
             pass
+        log.error("%s failed after %.1f s: HTTP %s: %s", payload["model"], time.perf_counter() - started, e.code, body)
         raise LLMError(f"HTTP {e.code}: {body}") from None
     except (urllib.error.URLError, TimeoutError) as e:
+        log.error("%s failed after %.1f s: %s: %s", payload["model"], time.perf_counter() - started,
+                  type(e).__name__, e)
         raise LLMError(f"{type(e).__name__}: {e}") from None
     if "error" in data:
+        log.error("%s returned an error: %s", payload["model"], data["error"])
         raise LLMError(data["error"].get("message", str(data["error"])))
+    usage = data.get("usage") or {}
+    log.info("%s %.1f s, %s prompt + %s completion tokens (%s cached), $%.4f",
+             data.get("model", payload["model"]), time.perf_counter() - started,
+             usage.get("prompt_tokens"), usage.get("completion_tokens"),
+             (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0), usage.get("cost") or 0)
     return data["choices"][0]["message"]

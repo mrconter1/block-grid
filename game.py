@@ -18,9 +18,12 @@ import sys
 import time
 
 from chat import HEAR_RADIUS, MUTED, ChatLog
+import random
+
+import gamelog
 import persona
 from brain import Brain
-from llm import load_env
+from llm import DEFAULT_MODEL, load_env
 from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
                    generate_world, shade)
 from body import Body
@@ -31,6 +34,8 @@ PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
 NPC_COLOR = (90, 150, 255)
 HERE = os.path.dirname(os.path.abspath(__file__))
+log = gamelog.get("game")
+chat_log = gamelog.get("chat")
 
 
 # --- window placement ---------------------------------------------------------
@@ -186,6 +191,11 @@ class Hud:
 def main():
     bench = "--bench" in sys.argv
     load_env(os.path.join(HERE, ".env"))
+    log_path = gamelog.setup(os.path.join(HERE, "logs"))
+    print(f"logging to {log_path}", flush=True)
+    seed = int(sys.argv[sys.argv.index("--seed") + 1]) if "--seed" in sys.argv else random.randrange(10 ** 6)
+    log.info("start: seed %d, model %s, args %s", seed, os.environ.get("BLOCK_GRID_MODEL", DEFAULT_MODEL),
+             sys.argv[1:])
     rect = middle_monitor_rect()
 
     # Direct3D 11 paces frames far more evenly than SDL2's default (Direct3D 9)
@@ -209,7 +219,7 @@ def main():
     renderer = Renderer(window, vsync=True)
     pygame.key.stop_text_input()  # only on while the chat is open
 
-    world = generate_world()
+    world = generate_world(seed)
     view = WorldView(pygame, renderer, world)
     hud = Hud(pygame, renderer)
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
@@ -232,6 +242,9 @@ def main():
         """Say something out loud: a bubble over the speaker, a log line if the
         player is within earshot, and Claude hears it if it is within earshot."""
         chat.bubble(id(speaker), text)
+        apart = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
+        chat_log.info("<%s> at (%.1f, %.1f), %.1f blocks apart%s: %s", name, speaker.x, speaker.y, apart,
+                      "" if apart <= HEAR_RADIUS else " (out of earshot)", text)
         if speaker is player or ((speaker.x - player.x) ** 2 + (speaker.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
             chat.add(name, text, color)
         if speaker is player:
@@ -314,13 +327,13 @@ def main():
         while not body.events.empty():
             kind, run, detail = body.events.get()
             took = game_time - run.started
-            log = "\n".join(run.log)
+            program_log = "\n".join(run.log)
             if kind == "done":
                 brain.notify(f"[program finished] '{run.description}' ended after {took:.1f} s."
-                             + (f" Log:\n{log}" if log else " Log: empty."))
+                             + (f" Log:\n{program_log}" if program_log else " Log: empty."))
             else:
                 brain.notify(f"[program failed] '{run.description}' after {took:.1f} s:\n{detail}"
-                             + (f"\nLog:\n{log}" if log else ""))
+                             + (f"\nLog:\n{program_log}" if program_log else ""))
         brain.update(claude_status)
         while not brain.actions.empty():
             action, *args = brain.actions.get()
@@ -384,4 +397,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        log.exception("game crashed")
+        raise
+    log.info("quit")
