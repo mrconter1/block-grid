@@ -5,7 +5,7 @@ import math
 from body import VIEW_RADIUS
 from world import CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_NAMES, WALK_SPEED
 
-MAP_RADIUS = 10
+MAP_RADIUS = 20
 MAP_CHARS = {"grass": ".", "dirt": ",", "sand": ":", "water": "~", "stone": "#"}
 
 

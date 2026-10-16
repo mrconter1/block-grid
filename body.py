@@ -30,7 +30,7 @@ from collections import deque
 import gamelog
 from world import CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_NAMES, WALK_SPEED
 
-VIEW_RADIUS = 30.0
+VIEW_RADIUS = 60.0
 log = gamelog.get("body")
 
 
@@ -62,7 +62,6 @@ class Body:
         self.game_time = 0.0
         self.said = queue.Queue()         # text the program said, drained by the game
         self.events = queue.Queue()       # ("done"|"failed", run, detail) for the brain
-        self.skill_source = lambda: {}    # name -> source, filled in by the skill library
 
     # --- control (game thread) -------------------------------------------------
 
@@ -172,12 +171,6 @@ class Body:
             "VIEW_RADIUS": VIEW_RADIUS, "HEAR_RADIUS": self.hear_radius, "SIZE": CHAR_SIZE,
             "NAME": self.name,
         }
-        # saved skills become plain functions in the same namespace
-        for skill_name, source in self.skill_source().items():
-            try:
-                exec(compile(source, f"<skill {skill_name}>", "exec"), ns)
-            except Exception as e:
-                run.log.append(f"[skill {skill_name} failed to load: {type(e).__name__}: {e}]")
         return ns
 
     def _main(self, run, compiled):
