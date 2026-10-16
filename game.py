@@ -230,13 +230,15 @@ def main():
     if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
         path = sys.argv[sys.argv.index("--program") + 1]
         body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
-    brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS))
+    check_in = float(os.environ.get("BLOCK_GRID_CHECKIN", "5"))
+    brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS, check_in), check_in=check_in)
     chat = ChatLog(pygame, renderer)
 
     def claude_status():
         program = body.description
         age = game_time - body.run.started if program else 0.0
-        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time)
+        program_log = list(body.run.log)[-8:] if program else []
+        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log)
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the

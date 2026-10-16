@@ -11,6 +11,7 @@ game thread as actions: say something, start a program, stop the program.
 import json
 import queue
 import threading
+import time
 
 import gamelog
 import llm
@@ -45,7 +46,7 @@ MAX_HISTORY = 60     # messages kept, trimmed at event boundaries
 
 
 class Brain:
-    def __init__(self, system_prompt, tools=None, executors=None):
+    def __init__(self, system_prompt, tools=None, executors=None, check_in=5.0):
         self.system_prompt = system_prompt
         self.tools = TOOLS + (tools or [])
         self.executors = executors or {}  # extra tool name -> fn(args) -> result string
@@ -53,29 +54,45 @@ class Brain:
         self.pending = []
         self.actions = queue.Queue()
         self.busy = False
+        self.check_in = check_in   # seconds of quiet before waking anyway; 0 = only on events
+        self.last_done = time.perf_counter()
 
     def notify(self, text):
         log.info("event queued: %s", text.splitlines()[0] if text else text)
         self.pending.append(text)
 
     def update(self, status_fn):
-        """Game thread, every frame: start thinking if there is news."""
-        if self.busy or not self.pending:
+        """Game thread, every frame: start thinking if there is news, or if it
+        has been check_in seconds since the last thought finished."""
+        if self.busy:
             return
-        content = "\n".join(self.pending) + "\n\n" + status_fn()
-        self.pending = []
+        if not self.pending:
+            if not self.check_in or time.perf_counter() - self.last_done < self.check_in:
+                return
+            events = None
+        else:
+            events = "\n".join(self.pending)
+            self.pending = []
         self.busy = True
-        threading.Thread(target=self._think, args=(content,), daemon=True).start()
+        threading.Thread(target=self._think, args=(events, status_fn()), daemon=True).start()
 
     # --- brain thread ------------------------------------------------------------
 
-    def _think(self, content):
+    def _think(self, events, status):
+        """History keeps only the events. The status (map, program log) goes
+        into this call alone, so history stays small and never changes, and a
+        check-in where nothing happened and nothing was done leaves no trace."""
         mark = len(self.history)
-        log.info("wake (%d messages of history):\n%s", len(self.history), gamelog.indent(content))
+        stored = events or "[check-in] Nothing new. Anything you want to do or change?"
+        log.info("%s (%d messages of history):\n%s", "wake" if events else "check-in", len(self.history),
+                 gamelog.indent(stored + "\n\n" + status))
+        acted = False
         try:
-            self.history.append({"role": "user", "content": content})
+            self.history.append({"role": "user", "content": stored})
             for _ in range(MAX_ROUNDS):
-                msg = llm.complete([{"role": "system", "content": self.system_prompt}] + self.history,
+                live = list(self.history)
+                live[mark] = {"role": "user", "content": stored + "\n\n" + status}
+                msg = llm.complete([{"role": "system", "content": self.system_prompt}] + live,
                                    tools=self.tools)
                 calls = msg.get("tool_calls") or []
                 if msg.get("content"):
@@ -88,6 +105,7 @@ class Brain:
                 self.history.append(entry)
                 if not calls:
                     break
+                acted = True
                 failed = False
                 for call in calls:
                     try:
@@ -99,12 +117,15 @@ class Brain:
                     self.history.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if not failed:
                     break
+            if not events and not acted:
+                del self.history[mark:]  # an uneventful check-in is not worth remembering
             self._trim()
         except Exception as e:
             del self.history[mark:]  # forget the half-finished turn; the events are lost
             log.exception("thinking failed, events dropped")
             self.actions.put(("error", str(e)))
         finally:
+            self.last_done = time.perf_counter()
             self.busy = False
 
     def _execute(self, name, raw_args):
