@@ -1,0 +1,128 @@
+"""Claude's brain: an LLM that wakes up on events and acts through tools.
+
+The game calls notify() when something happens (Claude hears someone, its
+program finishes or fails) and update() once per frame. When there is news
+and the brain is not already thinking, it sends the events plus a fresh
+status (position, program, who is around, a small map) to the model on a
+background thread. The model answers with tool calls, which come back to the
+game thread as actions: say something, start a program, stop the program.
+"""
+
+import json
+import queue
+import threading
+
+import llm
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "say",
+        "description": "Say something out loud in the proximity chat. Everyone within earshot hears it. "
+                       "This is the only way anyone hears you.",
+        "parameters": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "What to say. Short, like chat."}},
+            "required": ["text"]}}},
+    {"type": "function", "function": {
+        "name": "run_program",
+        "description": "Start a Python program that controls your body, replacing the running one. "
+                       "Programs use only the primitives described in the system prompt.",
+        "parameters": {"type": "object", "properties": {
+            "description": {"type": "string",
+                            "description": "Caption shown under you while it runs, e.g. 'following Rasmus'."},
+            "code": {"type": "string", "description": "Python source. Runs top to bottom as a script."}},
+            "required": ["description", "code"]}}},
+    {"type": "function", "function": {
+        "name": "stop_program",
+        "description": "Stop the running program. You stand still afterwards.",
+        "parameters": {"type": "object", "properties": {}}}},
+]
+
+MAX_ROUNDS = 4       # model -> tools -> model ... when a tool call fails (e.g. syntax error)
+MAX_HISTORY = 60     # messages kept, trimmed at event boundaries
+
+
+class Brain:
+    def __init__(self, system_prompt, tools=None, executors=None):
+        self.system_prompt = system_prompt
+        self.tools = TOOLS + (tools or [])
+        self.executors = executors or {}  # extra tool name -> fn(args) -> result string
+        self.history = []
+        self.pending = []
+        self.actions = queue.Queue()
+        self.busy = False
+
+    def notify(self, text):
+        self.pending.append(text)
+
+    def update(self, status_fn):
+        """Game thread, every frame: start thinking if there is news."""
+        if self.busy or not self.pending:
+            return
+        content = "\n".join(self.pending) + "\n\n" + status_fn()
+        self.pending = []
+        self.busy = True
+        threading.Thread(target=self._think, args=(content,), daemon=True).start()
+
+    # --- brain thread ------------------------------------------------------------
+
+    def _think(self, content):
+        mark = len(self.history)
+        try:
+            self.history.append({"role": "user", "content": content})
+            for _ in range(MAX_ROUNDS):
+                msg = llm.complete([{"role": "system", "content": self.system_prompt}] + self.history,
+                                   tools=self.tools)
+                calls = msg.get("tool_calls") or []
+                entry = {"role": "assistant", "content": msg.get("content") or ""}
+                if calls:
+                    entry["tool_calls"] = calls
+                self.history.append(entry)
+                if not calls:
+                    break
+                failed = False
+                for call in calls:
+                    result = self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
+                    failed = failed or result.startswith("error")
+                    self.history.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if not failed:
+                    break
+            self._trim()
+        except Exception as e:
+            del self.history[mark:]  # forget the half-finished turn; the events are lost
+            self.actions.put(("error", str(e)))
+        finally:
+            self.busy = False
+
+    def _execute(self, name, raw_args):
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError as e:
+            return f"error: arguments are not valid JSON ({e})"
+        if name == "say":
+            self.actions.put(("say", str(args.get("text", ""))))
+            return "said"
+        if name == "run_program":
+            code = args.get("code", "")
+            try:
+                compile(code, "<program>", "exec")
+            except SyntaxError as e:
+                return f"error: SyntaxError line {e.lineno}: {e.msg}. The program was not started."
+            self.actions.put(("run", code, str(args.get("description", "program"))[:60]))
+            return "started"
+        if name == "stop_program":
+            self.actions.put(("stop",))
+            return "stopped"
+        if name in self.executors:
+            try:
+                return self.executors[name](args)
+            except Exception as e:
+                return f"error: {type(e).__name__}: {e}"
+        return f"error: unknown tool {name}"
+
+    def _trim(self):
+        if len(self.history) <= MAX_HISTORY:
+            return
+        cut = len(self.history) - MAX_HISTORY
+        while cut < len(self.history) and self.history[cut]["role"] != "user":
+            cut += 1
+        del self.history[:cut]

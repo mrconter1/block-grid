@@ -18,9 +18,11 @@ import sys
 import time
 
 from chat import HEAR_RADIUS, MUTED, ChatLog
-from llm import ChatSession, load_env
+import persona
+from brain import Brain
+from llm import load_env
 from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
-                   describe_surroundings, generate_world, shade)
+                   generate_world, shade)
 from body import Body
 
 TILE_MIN, TILE_MAX = 8, 64
@@ -179,28 +181,6 @@ class Hud:
         self.help.draw(None, pg.Rect(12, sh - 30, self.help.width, self.help.height))
 
 
-# --- the character's brief ------------------------------------------------------
-
-def system_prompt(world, player, npc):
-    dist = ((player.x - npc.x) ** 2 + (player.y - npc.y) ** 2) ** 0.5
-    return f"""You are {NPC_NAME}, a character living inside "Block Grid", a small top-down 2D game.
-You are the blue square. The player, {PLAYER_NAME}, is the red square. You were running around
-the world when they spoke to you in the proximity chat: everyone within {HEAR_RADIUS:.0f} blocks
-hears what is said, like in Minecraft.
-
-The world is {GRID_W}x{GRID_H} square blocks of grass, dirt, sand, water and stone. Water and stone
-are solid; nobody can walk through them. Coordinates are in blocks, x grows to the right
-(east) and y grows downwards (south). The world has nothing else in it yet; it is brand new.
-
-Right now:
-- You are at x {npc.x:.0f}, y {npc.y:.0f}. Around you: {describe_surroundings(world, npc.x, npc.y)}.
-- The player is at x {player.x:.0f}, y {player.y:.0f}, {dist:.0f} blocks away.
-
-Talk like a curious, friendly inhabitant of this little world, in the player's language.
-Your reply is shown in a speech bubble and a one-line chat log, so keep replies short and conversational (one to four sentences)
-unless asked for more. Plain text only: no markdown headings, tables or bullet lists."""
-
-
 # --- main loop ----------------------------------------------------------------
 
 def main():
@@ -240,8 +220,13 @@ def main():
     if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
         path = sys.argv[sys.argv.index("--program") + 1]
         body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
-    session = ChatSession()
+    brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS))
     chat = ChatLog(pygame, renderer)
+
+    def claude_status():
+        program = body.description
+        age = game_time - body.run.started if program else 0.0
+        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time)
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
@@ -250,8 +235,9 @@ def main():
         if speaker is player or ((speaker.x - player.x) ** 2 + (speaker.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
             chat.add(name, text, color)
         if speaker is player:
-            if ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
-                session.send(text, system_prompt(world, player, npc))
+            d = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
+            if d <= HEAR_RADIUS:
+                brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
     tile = 32
     show_grid = True
     hand_cursor = False
@@ -307,11 +293,6 @@ def main():
             elif event.type == pygame.MOUSEWHEEL:
                 tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
 
-        for kind, value in session.poll():
-            if kind == "done":
-                speak(npc, NPC_NAME, NPC_COLOR, session.messages[-1]["content"])
-            elif kind == "error":
-                chat.add(None, f"{NPC_NAME} could not answer: {value}", MUTED)
         chat.end_frame()
 
         if not chat.is_open:
@@ -325,14 +306,32 @@ def main():
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
-        # Claude stands still while you talk to it
+        # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
         body.tick(dt, game_time)
         while not body.said.empty():
             speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
         while not body.events.empty():
             kind, run, detail = body.events.get()
-            chat.add(None, f"[{NPC_NAME}] program '{run.description}' {kind}" + (f": {detail}" if detail else ""), MUTED)
+            took = game_time - run.started
+            log = "\n".join(run.log)
+            if kind == "done":
+                brain.notify(f"[program finished] '{run.description}' ended after {took:.1f} s."
+                             + (f" Log:\n{log}" if log else " Log: empty."))
+            else:
+                brain.notify(f"[program failed] '{run.description}' after {took:.1f} s:\n{detail}"
+                             + (f"\nLog:\n{log}" if log else ""))
+        brain.update(claude_status)
+        while not brain.actions.empty():
+            action, *args = brain.actions.get()
+            if action == "say":
+                speak(npc, NPC_NAME, NPC_COLOR, args[0])
+            elif action == "run":
+                body.start(args[0], args[1])
+            elif action == "stop":
+                body.stop()
+            elif action == "error":
+                chat.add(None, f"{NPC_NAME} could not think: {args[0]}", MUTED)
 
         # camera centred on the player, in whole pixels so tiles stay crisp
         cam_x = int(player.x * tile) - sw // 2
@@ -346,7 +345,7 @@ def main():
         view.draw_world(cam_x, cam_y, tile, show_grid)
         pcx, ptop = view.draw_character(player, cam_x, cam_y, tile, PLAYER_COLOR)
         cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering)
-        view.draw_label(f"{NPC_NAME}  ..." if session.busy else
+        view.draw_label(f"{NPC_NAME}  ..." if brain.busy else
                         "click to talk" if hovering else NPC_NAME, cx, top)
         if body.description:
             view.draw_status(body.description, cx, top + int(CHAR_SIZE * tile))
