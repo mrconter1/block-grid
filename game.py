@@ -24,11 +24,13 @@ import gamelog
 import persona
 from brain import Brain
 from llm import DEFAULT_MODEL, load_env
-from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, TILE_NAMES, WALK_SPEED, Character,
+from world import (CHAR_SIZE, DIRT, GRID_H, GRID_W, RUN_SPEED, SOLID, STONE, TILE_COLORS, TILE_NAMES,
+                   WALK_SPEED, Character,
                    generate_world, shade)
 from body import Body
 
 TILE_MIN, TILE_MAX = 8, 64
+REACH = 5.0  # blocks; how far away the player can pick up and place
 NPC_NAME = "Claude"
 PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
@@ -95,7 +97,7 @@ class WorldView:
     def __init__(self, pygame, renderer, world):
         from pygame._sdl2.video import Texture
         self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
-        base = pygame.Surface((GRID_W, GRID_H))
+        self.base = base = pygame.Surface((GRID_W, GRID_H))
         with pygame.PixelArray(base) as px:
             for y in range(GRID_H):
                 for x in range(GRID_W):
@@ -158,6 +160,13 @@ class WorldView:
             self.status_tex, self.status_key = self.Texture.from_surface(self.renderer, box), text
         tex = self.status_tex
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
+
+    def set_tile(self, tx, ty, kind):
+        """Redraw one block after the world changed (one pixel in the world texture)."""
+        self.base.set_at((tx, ty), shade(TILE_COLORS[kind], tx, ty))
+        # whole texture: updating just a 1x1 area silently does nothing in pygame-ce 2.5.7,
+        # and 250x250 pixels once per click costs nothing
+        self.world_tex.update(self.base)
 
     def draw_hover(self, tx, ty, cam_x, cam_y, tile, alpha, color=(255, 255, 255)):
         """Outline around block (tx, ty)."""
@@ -283,6 +292,37 @@ def main():
     show_grid = True
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
+    stones = 0  # blocks of stone the player is carrying
+
+    def block_action(tx, ty):
+        """What a click on block (tx, ty) would do: ("pick" | "place" | None, reason)."""
+        if not (0 <= tx < GRID_W and 0 <= ty < GRID_H):
+            return None, ""
+        if ((tx + 0.5 - player.x) ** 2 + (ty + 0.5 - player.y) ** 2) ** 0.5 > REACH:
+            return None, "too far"
+        kind = world[ty][tx]
+        if kind == STONE:
+            return "pick", "click: pick up"
+        if kind in SOLID or not stones:
+            return None, ""
+        reach = 0.5 + CHAR_SIZE / 2
+        if any(abs(c.x - tx - 0.5) < reach and abs(c.y - ty - 0.5) < reach for c in (player, npc)):
+            return None, "someone is standing there"
+        return "place", f"click: place stone ({stones} left)"
+
+    def click_block(tx, ty):
+        nonlocal stones
+        action, _ = block_action(tx, ty)
+        if action == "pick":
+            world[ty][tx] = DIRT  # the ground under the stone
+            stones += 1
+        elif action == "place":
+            world[ty][tx] = STONE
+            stones -= 1
+        else:
+            return
+        view.set_tile(tx, ty, world[ty][tx])
+        log.info("%s stone at (%d, %d), carrying %d", "picked up" if action == "pick" else "placed", tx, ty, stones)
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
     # a millisecond or so around that, and feeding the wobble into movement makes
@@ -328,10 +368,13 @@ def main():
                     show_grid = not show_grid
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
                 mx, my = event.pos
-                if npc.contains((mx + cam_x) / tile, (my + cam_y) / tile):
+                mouse_moved_at = now
+                if event.button == 1 and npc.contains((mx + cam_x) / tile, (my + cam_y) / tile):
                     chat.open()
+                else:
+                    click_block((mx + cam_x) // tile, (my + cam_y) // tile)
             elif event.type == pygame.MOUSEWHEEL:
                 tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
             elif event.type == pygame.MOUSEMOTION:
@@ -400,13 +443,16 @@ def main():
             max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
         htx, hty = (mx + cam_x) // tile, (my + cam_y) // tile
         if hover_alpha > 0 and 0 <= htx < GRID_W and 0 <= hty < GRID_H:
-            view.draw_hover(htx, hty, cam_x, cam_y, tile, hover_alpha)
-            view.draw_tooltip(f"{TILE_NAMES[world[hty][htx]]}  ({htx}, {hty})", mx + 16, my + 18, hover_alpha)
+            action, hint = block_action(htx, hty)
+            color = (120, 255, 140) if action else (150, 150, 150) if hint == "too far" else (255, 255, 255)
+            view.draw_hover(htx, hty, cam_x, cam_y, tile, hover_alpha, color)
+            view.draw_tooltip(f"{TILE_NAMES[world[hty][htx]]}  ({htx}, {hty})" + (f"   {hint}" if hint else ""),
+                              mx + 16, my + 18, hover_alpha)
         chat.draw_bubble(id(player), pcx, ptop - 4)
         chat.draw_bubble(id(npc), cx, top - 26)
         fps = 1 / refresh if refresh else 0
         hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}   tile {int(player.x)},{int(player.y)}"
-                 f"   zoom {tile}px   {fps:.0f} fps", now)
+                 f"   zoom {tile}px   {fps:.0f} fps   stone x{stones}", now)
         chat.draw()
         work = time.perf_counter() - now
         renderer.present()

@@ -20,11 +20,35 @@ def setup(directory):
     fmt = logging.Formatter("%(asctime)s.%(msecs)03d %(name)-9s %(message)s", "%H:%M:%S")
     root = logging.getLogger("bg")
     root.setLevel(logging.DEBUG)
-    for target in (path, os.path.join(directory, "latest.log")):
+    targets = [path]
+    if _claim_latest(directory):  # a second game running at the same time keeps out of latest.log
+        targets.append(os.path.join(directory, "latest.log"))
+    for target in targets:
         handler = logging.FileHandler(target, mode="w", encoding="utf-8")
         handler.setFormatter(fmt)
         root.addHandler(handler)
     return path
+
+
+_lock = None
+
+
+def _claim_latest(directory):
+    """True if this process may write latest.log: holds a lock on logs/.latest.lock
+    for as long as it runs, so only one running game owns latest.log."""
+    global _lock
+    try:
+        _lock = open(os.path.join(directory, ".latest.lock"), "a+")
+        if os.name == "nt":
+            import msvcrt
+            _lock.seek(0)
+            msvcrt.locking(_lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
 
 
 def get(name):

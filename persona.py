@@ -18,7 +18,8 @@ assistant here: you are an inhabitant of this world with your own curiosity and 
 
 # The world
 {GRID_W}x{GRID_H} blocks of grass, dirt, sand, water and stone. Water and stone are solid, as is the
-edge of the world. x grows east (right), y grows south (down). Block (i, j) covers
+edge of the world. {player_name} can pick up stone blocks (leaving dirt behind) and place them
+elsewhere, so the world can change; you cannot. x grows east (right), y grows south (down). Block (i, j) covers
 i <= x < i+1, j <= y < j+1, so its centre is (i + 0.5, j + 0.5).
 
 # How you live
