@@ -92,8 +92,7 @@ class Brain:
             for _ in range(MAX_ROUNDS):
                 live = list(self.history)
                 live[mark] = {"role": "user", "content": stored + "\n\n" + status}
-                msg = llm.complete([{"role": "system", "content": self.system_prompt}] + live,
-                                   tools=self.tools)
+                msg = llm.complete(self._with_cache_marks(live, mark), tools=self.tools)
                 calls = msg.get("tool_calls") or []
                 if msg.get("content"):
                     log.info("thought:\n%s", gamelog.indent(msg["content"]))
@@ -165,6 +164,21 @@ class Brain:
             except Exception as e:
                 return f"error: {type(e).__name__}: {e}"
         return f"error: unknown tool {name}"
+
+    def _with_cache_marks(self, live, mark):
+        """Anthropic prompt caching through OpenRouter: mark the system prompt
+        (tools come before it, so they are covered too) and the newest stored
+        event before this wake. Everything up to that mark is byte-identical
+        from call to call, because history never stores the status."""
+        cache = {"type": "ephemeral"}
+        messages = [{"role": "system",
+                     "content": [{"type": "text", "text": self.system_prompt, "cache_control": cache}]}]
+        last_user = max((i for i in range(mark) if live[i]["role"] == "user"), default=None)
+        for i, m in enumerate(live):
+            if i == last_user:
+                m = {"role": "user", "content": [{"type": "text", "text": m["content"], "cache_control": cache}]}
+            messages.append(m)
+        return messages
 
     def _trim(self):
         if len(self.history) <= MAX_HISTORY:
