@@ -2,12 +2,17 @@
 
 A simple top-down game: a 250x250 world of blocks (grass, dirt, sand, water, stone) and a player you walk around. Water and stone are solid.
 
+Claude (the blue square) runs around the world on its own. Click it to open a chat; it is backed by a model on OpenRouter and knows where it is, what terrain is around it and where you are.
+
 Opens maximized on the middle monitor (monitors ordered left to right).
 
 ## Run
 
     pip install -r requirements.txt
+    copy .env.example .env   # then put your OpenRouter key in it
     python game.py
+
+The model defaults to `anthropic/claude-sonnet-5.5`; set `BLOCK_GRID_MODEL` in `.env` to change it (e.g. `anthropic/claude-opus-5.5`).
 
 ## Controls
 
@@ -16,6 +21,7 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 | WASD / arrows | walk |
 | Shift | run |
 | Mouse wheel | zoom |
+| Click Claude | open the chat (Enter send, Shift+Enter new line, Ctrl+V paste, Esc close) |
 | G | toggle grid lines |
 | Esc | quit |
 

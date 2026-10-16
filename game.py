@@ -1,34 +1,30 @@
-"""Block Grid - a 250x250 tile world with a player you can walk around.
+"""Block Grid - a 250x250 tile world with a player you can walk around, and
+Claude (via OpenRouter) running around in it. Click Claude to chat.
 
 Controls:
     WASD / arrow keys   walk
     Shift               run
     Mouse wheel         zoom
+    Click Claude        open the chat
     G                   toggle grid lines
-    Esc                 quit
+    Esc                 close the chat / quit
 """
 
 import ctypes
 import os
-import random
 import sys
 import time
 
-GRID_W = GRID_H = 250
-TILE_MIN, TILE_MAX = 8, 64
-WALK_SPEED = 6.0   # tiles per second
-RUN_SPEED = 12.0
-PLAYER_SIZE = 0.7  # in tiles
+from chat import ChatPanel
+from llm import ChatSession, load_env
+from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
+                   Wanderer, describe_surroundings, generate_world, shade)
 
-GRASS, DIRT, SAND, WATER, STONE = range(5)
-TILE_COLORS = {
-    GRASS: (86, 156, 70),
-    DIRT: (134, 96, 62),
-    SAND: (214, 196, 132),
-    WATER: (52, 104, 186),
-    STONE: (118, 118, 124),
-}
-SOLID = {WATER, STONE}
+TILE_MIN, TILE_MAX = 8, 64
+NPC_NAME = "Claude"
+PLAYER_COLOR = (235, 70, 60)
+NPC_COLOR = (90, 150, 255)
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # --- window placement ---------------------------------------------------------
@@ -66,85 +62,6 @@ def middle_monitor_rect():
     return rects[(len(rects) - 1) // 2]
 
 
-# --- world --------------------------------------------------------------------
-
-def value_noise(w, h, cell, rng):
-    """Smooth random field in [0, 1] built by interpolating a coarse lattice."""
-    gw, gh = w // cell + 2, h // cell + 2
-    lattice = [[rng.random() for _ in range(gw)] for _ in range(gh)]
-    out = [[0.0] * w for _ in range(h)]
-    for y in range(h):
-        gy, fy = divmod(y / cell, 1)
-        gy = int(gy)
-        sy = fy * fy * (3 - 2 * fy)
-        for x in range(w):
-            gx, fx = divmod(x / cell, 1)
-            gx = int(gx)
-            sx = fx * fx * (3 - 2 * fx)
-            top = lattice[gy][gx] + (lattice[gy][gx + 1] - lattice[gy][gx]) * sx
-            bot = lattice[gy + 1][gx] + (lattice[gy + 1][gx + 1] - lattice[gy + 1][gx]) * sx
-            out[y][x] = top + (bot - top) * sy
-    return out
-
-
-def generate_world(seed=None):
-    rng = random.Random(seed)
-    coarse = value_noise(GRID_W, GRID_H, 32, rng)
-    fine = value_noise(GRID_W, GRID_H, 8, rng)
-    world = [[GRASS] * GRID_W for _ in range(GRID_H)]
-    for y in range(GRID_H):
-        for x in range(GRID_W):
-            h = coarse[y][x] * 0.75 + fine[y][x] * 0.25
-            if h < 0.30:
-                t = WATER
-            elif h < 0.34:
-                t = SAND
-            elif h > 0.74:
-                t = STONE
-            elif h > 0.66:
-                t = DIRT
-            else:
-                t = GRASS
-            world[y][x] = t
-    # keep a clear spawn area in the centre
-    cx, cy = GRID_W // 2, GRID_H // 2
-    for y in range(cy - 3, cy + 4):
-        for x in range(cx - 3, cx + 4):
-            world[y][x] = GRASS
-    return world
-
-
-def shade(color, x, y):
-    """Small per-tile brightness jitter so blocks read as individual blocks."""
-    j = ((x * 73856093) ^ (y * 19349663)) % 17 - 8
-    return tuple(max(0, min(255, c + j)) for c in color)
-
-
-# --- player -------------------------------------------------------------------
-
-class Player:
-    def __init__(self, x, y):
-        self.x, self.y = x, y  # centre, in tile units
-
-    def blocked(self, world, x, y):
-        half = PLAYER_SIZE / 2
-        for cx in (x - half, x + half - 1e-6):
-            for cy in (y - half, y + half - 1e-6):
-                tx, ty = int(cx), int(cy)
-                if not (0 <= tx < GRID_W and 0 <= ty < GRID_H):
-                    return True
-                if world[ty][tx] in SOLID:
-                    return True
-        return False
-
-    def move(self, world, dx, dy):
-        # move each axis separately so the player slides along walls
-        if dx and not self.blocked(world, self.x + dx, self.y):
-            self.x += dx
-        if dy and not self.blocked(world, self.x, self.y + dy):
-            self.y += dy
-
-
 # --- rendering ----------------------------------------------------------------
 #
 # Everything is drawn on the GPU through SDL's renderer with vsync on, so a
@@ -155,11 +72,11 @@ class Player:
 BG = (20, 20, 26, 255)
 
 
-def player_surface(pygame, size):
+def character_surface(pygame, size, color, outline):
     surf = pygame.Surface((size, size), pygame.SRCALPHA)
     radius = max(2, size // 5)
-    pygame.draw.rect(surf, (235, 70, 60), surf.get_rect(), border_radius=radius)
-    pygame.draw.rect(surf, (40, 10, 10), surf.get_rect(), width=2, border_radius=radius)
+    pygame.draw.rect(surf, color, surf.get_rect(), border_radius=radius)
+    pygame.draw.rect(surf, outline, surf.get_rect(), width=max(2, size // 14), border_radius=radius)
     return surf
 
 
@@ -173,9 +90,17 @@ class WorldView:
                 for x in range(GRID_W):
                     px[x, y] = shade(TILE_COLORS[world[y][x]], x, y)
         self.world_tex = Texture.from_surface(renderer, base)
-        self.player_tex, self.player_tile = None, None
+        self.char_tex = {}
+        label_font = pygame.font.SysFont("segoeui", 15, bold=True)
+        self.labels = {}
+        for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to chat"):
+            surf = label_font.render(text, True, (255, 255, 255))
+            box = pygame.Surface((surf.get_width() + 12, surf.get_height() + 2), pygame.SRCALPHA)
+            box.fill((0, 0, 0, 150))
+            box.blit(surf, (6, 1))
+            self.labels[text] = Texture.from_surface(renderer, box)
 
-    def draw(self, cam_x, cam_y, tile, show_grid, player):
+    def draw_world(self, cam_x, cam_y, tile, show_grid):
         pg, r = self.pygame, self.renderer
         sw, sh = r.get_viewport().size
         r.draw_color = BG
@@ -196,12 +121,23 @@ class WorldView:
                 for y in range(oy + tile - 1, oy + h, tile):
                     r.fill_rect(pg.Rect(ox, y, w, 1))
 
-        if tile != self.player_tile:
-            self.player_tex = self.Texture.from_surface(r, player_surface(pg, int(PLAYER_SIZE * tile)))
-            self.player_tile = tile
-        size = self.player_tex.width
-        px, py = int(player.x * tile) - cam_x, int(player.y * tile) - cam_y
-        self.player_tex.draw(None, pg.Rect(px - size // 2, py - size // 2, size, size))
+    def draw_character(self, char, cam_x, cam_y, tile, color, highlight=False):
+        pg = self.pygame
+        key = (color, tile, highlight)
+        if key not in self.char_tex:
+            outline = (255, 255, 255) if highlight else tuple(c // 5 for c in color)
+            self.char_tex[key] = self.Texture.from_surface(
+                self.renderer, character_surface(pg, int(CHAR_SIZE * tile), color, outline))
+        tex = self.char_tex[key]
+        size = tex.width
+        px, py = int(char.x * tile) - cam_x, int(char.y * tile) - cam_y
+        tex.draw(None, pg.Rect(px - size // 2, py - size // 2, size, size))
+        return px, py - size // 2
+
+    def draw_label(self, text, cx, bottom):
+        tex = self.labels[text]
+        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - 4,
+                                        tex.width, tex.height))
 
 
 class Hud:
@@ -212,7 +148,8 @@ class Hud:
         self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
         self.font = pygame.font.SysFont("consolas", 18)
         self.help = Texture.from_surface(renderer, self.font.render(
-            "WASD/arrows walk  Shift run  wheel zoom  G grid  Esc quit", True, (200, 200, 200)))
+            f"WASD/arrows walk  Shift run  wheel zoom  click {NPC_NAME} to chat  G grid  Esc quit",
+            True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
     def draw(self, text, now):
@@ -225,10 +162,32 @@ class Hud:
         self.help.draw(None, pg.Rect(12, sh - 30, self.help.width, self.help.height))
 
 
+# --- the character's brief ------------------------------------------------------
+
+def system_prompt(world, player, npc):
+    dist = ((player.x - npc.x) ** 2 + (player.y - npc.y) ** 2) ** 0.5
+    return f"""You are {NPC_NAME}, a character living inside "Block Grid", a small top-down 2D game.
+You are the blue square; the person chatting with you is the player, the red square. You were
+running around the world when they walked up and clicked on you to talk.
+
+The world is {GRID_W}x{GRID_H} square blocks of grass, dirt, sand, water and stone. Water and stone
+are solid; nobody can walk through them. Coordinates are in blocks, x grows to the right
+(east) and y grows downwards (south). The world has nothing else in it yet; it is brand new.
+
+Right now:
+- You are at x {npc.x:.0f}, y {npc.y:.0f}. Around you: {describe_surroundings(world, npc.x, npc.y)}.
+- The player is at x {player.x:.0f}, y {player.y:.0f}, {dist:.0f} blocks away.
+
+Talk like a curious, friendly inhabitant of this little world, in the player's language.
+The chat window is small, so keep replies short and conversational (one to four sentences)
+unless asked for more. Plain text only: no markdown headings, tables or bullet lists."""
+
+
 # --- main loop ----------------------------------------------------------------
 
 def main():
     bench = "--bench" in sys.argv
+    load_env(os.path.join(HERE, ".env"))
     rect = middle_monitor_rect()
 
     # Direct3D 11 paces frames far more evenly than SDL2's default (Direct3D 9)
@@ -250,13 +209,18 @@ def main():
     window.maximize()
     window.focus()
     renderer = Renderer(window, vsync=True)
+    pygame.key.stop_text_input()  # only on while the chat is open
 
     world = generate_world()
     view = WorldView(pygame, renderer, world)
     hud = Hud(pygame, renderer)
-    player = Player(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
+    player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
+    npc = Wanderer(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
+    session = ChatSession()
+    chat = ChatPanel(pygame, renderer, NPC_NAME, session.model)
     tile = 32
     show_grid = True
+    hand_cursor = False
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
     # a millisecond or so around that, and feeding the wobble into movement makes
@@ -281,36 +245,76 @@ def main():
             refresh = sorted(frame_times)[15]
         dt = refresh if abs(raw_dt - refresh) < refresh * 0.25 else min(raw_dt, 0.05)
 
+        sw, sh = renderer.get_viewport().size
+        cam_x = int(player.x * tile) - sw // 2
+        cam_y = int(player.y * tile) - sh // 2
+
         for event in pygame.event.get():
             if event.type in (pygame.QUIT, pygame.WINDOWCLOSE):
                 running = False
-            elif event.type == pygame.KEYDOWN:
+                continue
+            if chat.is_open:
+                result = chat.handle_event(event, session.busy)
+                if isinstance(result, tuple):
+                    action, text = result
+                    if action == "close":
+                        chat.close()
+                    elif action == "send":
+                        chat.add("user", text)
+                        session.send(text, system_prompt(world, player, npc))
+                if result:
+                    continue
+            if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     running = False
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                mx, my = event.pos
+                if npc.contains((mx + cam_x) / tile, (my + cam_y) / tile):
+                    chat.open()
             elif event.type == pygame.MOUSEWHEEL:
                 tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
 
-        keys = pygame.key.get_pressed()
-        dx = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - (keys[pygame.K_a] or keys[pygame.K_LEFT])
-        dy = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - (keys[pygame.K_w] or keys[pygame.K_UP])
-        run = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
-        if bench:
-            dx, dy, run = (1 if (bench_frames // 60) % 2 == 0 else -1), 1, True
-        if dx or dy:
-            speed = RUN_SPEED if run else WALK_SPEED
-            norm = (dx * dx + dy * dy) ** 0.5
-            player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
+        for kind, value in session.poll():
+            if kind == "delta":
+                chat.append_stream(value)
+            elif kind == "error":
+                chat.add("error", value)
+
+        if not chat.is_open:
+            keys = pygame.key.get_pressed()
+            dx = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - (keys[pygame.K_a] or keys[pygame.K_LEFT])
+            dy = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - (keys[pygame.K_w] or keys[pygame.K_UP])
+            run = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
+            if bench:
+                dx, dy, run = (1 if (bench_frames // 60) % 2 == 0 else -1), 1, True
+            if dx or dy:
+                speed = RUN_SPEED if run else WALK_SPEED
+                norm = (dx * dx + dy * dy) ** 0.5
+                player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
+        # Claude stands still while you talk to it
+        npc.update(world, dt, player, paused=chat.is_open)
 
         # camera centred on the player, in whole pixels so tiles stay crisp
-        sw, sh = renderer.get_viewport().size
         cam_x = int(player.x * tile) - sw // 2
         cam_y = int(player.y * tile) - sh // 2
-        view.draw(cam_x, cam_y, tile, show_grid, player)
+        mx, my = pygame.mouse.get_pos()
+        hovering = (not chat.rect.collidepoint(mx, my) or not chat.is_open) and \
+            npc.contains((mx + cam_x) / tile, (my + cam_y) / tile)
+        if hovering != hand_cursor:
+            pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
+            hand_cursor = hovering
+
+        view.draw_world(cam_x, cam_y, tile, show_grid)
+        view.draw_character(player, cam_x, cam_y, tile, PLAYER_COLOR)
+        cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering or chat.is_open)
+        view.draw_label(f"{NPC_NAME}  ..." if session.busy else
+                        "click to chat" if hovering and not chat.is_open else NPC_NAME, cx, top)
         fps = 1 / refresh if refresh else 0
         hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}   tile {int(player.x)},{int(player.y)}"
                  f"   zoom {tile}px   {fps:.0f} fps", now)
+        chat.draw(session.busy)
         work = time.perf_counter() - now
         renderer.present()
 
@@ -324,7 +328,7 @@ def main():
                 bench_log.append((tile, max(bench_work), bench_times[len(bench_times) // 2],
                                   bench_times[-1], sum(t > 1.5 * refresh * 1000 for t in bench_times)))
                 bench_frames, bench_times, bench_work = 0, [], []
-                player = Player(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
+                player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
                 if len(bench_log) == len(bench_zooms):
                     running = False
                 else:
