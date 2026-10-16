@@ -24,7 +24,7 @@ import gamelog
 import persona
 from brain import Brain
 from llm import DEFAULT_MODEL, load_env
-from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, WALK_SPEED, Character,
+from world import (CHAR_SIZE, GRID_H, GRID_W, RUN_SPEED, TILE_COLORS, TILE_NAMES, WALK_SPEED, Character,
                    generate_world, shade)
 from body import Body
 
@@ -104,6 +104,7 @@ class WorldView:
         self.char_tex = {}
         self.status_font = pygame.font.SysFont("segoeui", 13)
         self.status_tex, self.status_key = None, None
+        self.tooltips = {}
         label_font = pygame.font.SysFont("segoeui", 15, bold=True)
         self.labels = {}
         for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to talk"):
@@ -157,6 +158,31 @@ class WorldView:
             self.status_tex, self.status_key = self.Texture.from_surface(self.renderer, box), text
         tex = self.status_tex
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
+
+    def draw_hover(self, tx, ty, cam_x, cam_y, tile, alpha, color=(255, 255, 255)):
+        """Outline around block (tx, ty)."""
+        r, pg = self.renderer, self.pygame
+        r.draw_blend_mode = 1
+        r.draw_color = color + (int(230 * alpha),)
+        x, y = tx * tile - cam_x, ty * tile - cam_y
+        r.draw_rect(pg.Rect(x - 1, y - 1, tile + 1, tile + 1))
+        r.draw_rect(pg.Rect(x, y, tile - 1, tile - 1))
+
+    def draw_tooltip(self, text, x, y, alpha):
+        """Small dark box with text, top-left at (x, y), cached per text."""
+        tex = self.tooltips.get(text)
+        if tex is None:
+            surf = self.status_font.render(text, True, (255, 255, 255))
+            box = self.pygame.Surface((surf.get_width() + 12, surf.get_height() + 6), self.pygame.SRCALPHA)
+            box.fill((0, 0, 0, 190))
+            box.blit(surf, (6, 3))
+            if len(self.tooltips) > 200:
+                self.tooltips.clear()
+            tex = self.tooltips[text] = self.Texture.from_surface(self.renderer, box)
+        sw, sh = self.renderer.get_viewport().size
+        x, y = min(x, sw - tex.width - 4), min(y, sh - tex.height - 4)
+        tex.alpha = int(255 * alpha)
+        tex.draw(None, self.pygame.Rect(x, y, tex.width, tex.height))
 
     def draw_label(self, text, cx, bottom):
         tex = self.labels[text]
@@ -256,6 +282,7 @@ def main():
     tile = 32
     show_grid = True
     hand_cursor = False
+    mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
     # a millisecond or so around that, and feeding the wobble into movement makes
@@ -307,6 +334,10 @@ def main():
                     chat.open()
             elif event.type == pygame.MOUSEWHEEL:
                 tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
+            elif event.type == pygame.MOUSEMOTION:
+                mouse_moved_at, mouse_inside = now, True
+            elif event.type == pygame.WINDOWLEAVE:
+                mouse_inside = False
 
         chat.end_frame()
 
@@ -364,6 +395,13 @@ def main():
                         "click to talk" if hovering else NPC_NAME, cx, top)
         if body.description:
             view.draw_status(body.description, cx, top + int(CHAR_SIZE * tile))
+        # block under the mouse: shown while the mouse is moving, fades 2.5 s after it stops
+        hover_alpha = 0.0 if not mouse_inside or hovering else \
+            max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
+        htx, hty = (mx + cam_x) // tile, (my + cam_y) // tile
+        if hover_alpha > 0 and 0 <= htx < GRID_W and 0 <= hty < GRID_H:
+            view.draw_hover(htx, hty, cam_x, cam_y, tile, hover_alpha)
+            view.draw_tooltip(f"{TILE_NAMES[world[hty][htx]]}  ({htx}, {hty})", mx + 16, my + 18, hover_alpha)
         chat.draw_bubble(id(player), pcx, ptop - 4)
         chat.draw_bubble(id(npc), cx, top - 26)
         fps = 1 / refresh if refresh else 0
