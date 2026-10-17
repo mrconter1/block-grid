@@ -341,7 +341,7 @@ def main():
                 view.zoom(event.y)
             elif event.type == pygame.MOUSEMOTION:
                 if rotating:
-                    view.orbit(-event.rel[0] * 0.006, event.rel[1] * 0.005)
+                    view.orbit(event.rel[0] * 0.006, event.rel[1] * 0.005)
                 else:
                     mouse_moved_at, mouse_inside = now, True
             elif event.type == pygame.WINDOWLEAVE:
