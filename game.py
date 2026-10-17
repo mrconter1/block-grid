@@ -260,7 +260,8 @@ def main():
                       HEAR_RADIUS)
         companions = [(b.name, b.color) for b in agents if b is not a]
         a.brain = Brain(persona.system_prompt(a.name, PLAYER_NAME, HEAR_RADIUS, check_in, a.color, companions),
-                        check_in=check_in, name=a.name)
+                        check_in=check_in, name=a.name,
+                        where=lambda c=a.char: f"you are at ({c.x:.1f}, {c.y:.1f}), feet at z {c.z:.1f}")
         a.brain.last_done -= check_in * agents.index(a) / len(agents)   # check-ins take turns
     chat = ChatLog(pygame, canvas)
 

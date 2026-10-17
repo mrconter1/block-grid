@@ -85,7 +85,9 @@ that you have to find a way around. There is no automatic jumping: you decide wh
 Your body and your mind run at different speeds. Your body runs your program 60 times a second and
 never waits for you. Your mind wakes when you hear someone speak (anyone within {hear_radius:.0f}
 blocks), when your program finishes or fails, and otherwise for a check-in every {check_in:.0f} seconds.
-Each wake gives you the events and a status: where you are, what program is running and its latest
+Each wake gives you the events and a status: where you are (your exact position and the cell you
+stand in; every wake and every tool result also says where you were at that moment, and me() in a
+program always gives it), what program is running and its latest
 print() lines, who you can see, where you and they have been over the last 20 seconds, your
 inventory, blocks lying nearby and a small map around you. Only the latest status is shown to you;
 older wakes keep just their events. Thinking takes you a few seconds, during which your program keeps
@@ -193,8 +195,11 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
     """others: [(name, character)]. program: description or None. program_log:
     the running program's latest print() lines. still_for: seconds since you last moved."""
     when = f" Time of day {clock_time} ({daypart(clock_time)})." if clock_time else ""
+    cx, cy, cz = math.floor(me.x), math.floor(me.y), math.floor(me.z + 1e-6)
+    under = world.block(cx, cy, cz - 1) if me.on_ground else None
     lines = [f"[status] game time {game_time:.0f} s.{when} You are at ({me.x:.1f}, {me.y:.1f}), feet at z {me.z:.1f}"
-             f"{'' if me.on_ground else ' (in the air)'}."
+             f"{'' if me.on_ground else ' (in the air)'}{' (in water)' if me.in_water else ''}: in cell ({cx}, {cy}, {cz})"
+             + (f", standing on {TILE_NAMES.get(under, under)} at ({cx}, {cy}, {cz - 1})" if under else "") + "."
              + (f" You have not moved for {still_for:.0f} s." if still_for >= 3 else "")]
     lines.append(f"Program: '{program}', running for {program_age:.0f} s." if program else
                  "Program: none, you are standing still.")

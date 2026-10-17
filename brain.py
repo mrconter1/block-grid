@@ -46,8 +46,9 @@ MAX_HISTORY = 60     # messages kept, trimmed at event boundaries
 
 
 class Brain:
-    def __init__(self, system_prompt, tools=None, executors=None, check_in=5.0, name=None):
+    def __init__(self, system_prompt, tools=None, executors=None, check_in=5.0, name=None, where=None):
         self.system_prompt = system_prompt
+        self.where = where or (lambda: "")   # () -> "you are at (x, y, z)": stamped on wakes and tool results
         self.log = gamelog.get(f"brain.{name}") if name else log
         self.tools = TOOLS + (tools or [])
         self.executors = executors or {}  # extra tool name -> fn(args) -> result string
@@ -76,16 +77,18 @@ class Brain:
             events = "\n".join(self.pending)
             self.pending = []
         self.busy = True
-        threading.Thread(target=self._think, args=(events, status_fn()), daemon=True).start()
+        threading.Thread(target=self._think, args=(events, status_fn(), self.where()), daemon=True).start()
 
     # --- brain thread ------------------------------------------------------------
 
-    def _think(self, events, status):
+    def _think(self, events, status, where=""):
         """History keeps only the events. The status (map, program log) goes
         into this call alone, so history stays small and never changes, and a
         check-in where nothing happened and nothing was done leaves no trace."""
         mark = len(self.history)
         stored = events or "[check-in] Nothing new. Anything you want to do or change?"
+        if where:   # history keeps where each wake happened, after the status is gone
+            stored = f"({where}) {stored}"
         self.log.info("%s (%d messages of history):\n%s", "wake" if events else "check-in", len(self.history),
                  gamelog.indent(stored + "\n\n" + status))
         acted = False
@@ -148,6 +151,8 @@ class Brain:
         if code is not None:
             args["code"] = code
         result = self._dispatch(name, args)
+        if self.where() and name in ("run_program", "stop_program", "say") and not result.startswith("error"):
+            result += f"; {self.where()}"
         if result.startswith("error"):
             self.log.warning("tool %s -> %s", name, result)
         return result
