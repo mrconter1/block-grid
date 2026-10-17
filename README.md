@@ -38,7 +38,9 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 
 ## The Claudes
 
-Five Claudes live in the world: Claude (blue), Ember (orange), Fern (green), Iris (purple) and Sol (yellow). `BLOCK_GRID_AGENTS=2` keeps only the first two. Claude leads shared jobs: it splits the work and the others follow. Idle agents check in every 20 s instead of 5, to save model calls. Each has its own mind, body and inventory; they hear each other and you within earshot, split work between them and share materials through chests. `AGENTS` in game.py lists them. For testing without the LLM, `--program FILE` runs a program as Claude and `--program2 FILE` as Ember.
+Five Claudes live in the world: Claude (blue), Ember (orange), Fern (green), Iris (purple) and Sol (yellow). `BLOCK_GRID_AGENTS=2` keeps only the first two. Claude leads shared jobs: it splits the work and the others follow. Idle agents check in every 20 s instead of 5, to save model calls.
+
+The agents run on Claude Opus 5.5 by default (`BLOCK_GRID_MODEL=anthropic/claude-sonnet-5.5` for Sonnet). Measured with five agents on the same 2-minute job: Opus 64 calls, median reply 6.0 s, about $0.93 per minute; Sonnet 111 calls, median 3.2 s, about $0.70 per minute. Opus talked less and split the work more cleanly. Each has its own mind, body and inventory; they hear each other and you within earshot, split work between them and share materials through chests. `AGENTS` in game.py lists them. For testing without the LLM, `--program FILE` runs a program as Claude and `--program2 FILE` as Ember.
 
 Claude's mind wakes when it hears someone, when its program finishes or fails, and for a check-in every 5 s. Each wake gets the events and a status (position, running program and its log, who it sees, a 41x41 height map). It answers with tools: `say`, `run_program`, `stop_program`, and `plan` (its steps for a longer task, shown as "step 2/5" under it). Tool calls are streamed and act as soon as each is written. Hidden reasoning runs at medium effort (`BLOCK_GRID_REASONING` overrides).
 
