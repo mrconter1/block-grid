@@ -5,7 +5,7 @@ within earshot hears you.
 Controls:
     WASD / arrow keys   walk
     Shift               run
-    Space               jump (J toggles autojump up one-block steps)
+    Space               jump
     Mouse wheel         zoom
     Right mouse drag    rotate the camera
     Hover a block       see what it is
@@ -237,7 +237,6 @@ def main():
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
     rotating = False  # right mouse button held
-    autojump = True  # the player hops up one-block steps by walking into them (J toggles)
 
     def block_action(tx, ty):
         """What a click on column (tx, ty) would do: ("pick" | "place" | None, reason)."""
@@ -323,9 +322,6 @@ def main():
                     running = False
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
-                elif event.key == pygame.K_j:
-                    autojump = not autojump
-                    log.info("autojump %s", "on" if autojump else "off")
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
@@ -368,8 +364,6 @@ def main():
             if dx or dy:
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
-                if autojump and player.step_ahead(world, dx / norm, dy / norm):
-                    player.jump()
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
         player.physics(world, dt)
         # Claude: the body runs its program one frame, the brain turns news into actions
@@ -436,7 +430,7 @@ def main():
         chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
         fps = 1 / refresh if refresh else 0
         hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
-                 f"   stone x{stones}   autojump {'on' if autojump else 'off'} (J)", now)
+                 f"   stone x{stones}", now)
         chat.draw()
 
         view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover)

@@ -186,11 +186,6 @@ class Character:
         self.vz, self.on_ground = JUMP_SPEED, False
         return True
 
-    def step_ahead(self, world, dx, dy):
-        """True if walking (dx, dy) runs into a one-block step that a jump would clear."""
-        px, py = self.x + dx * 0.35, self.y + dy * 0.35
-        return self.blocked(world, px, py, self.z) and not self.blocked(world, px, py, self.z + 1.0)
-
     def physics(self, world, dt):
         floor = self.floor(world)
         if self.z < floor:          # something was placed under us; stand on it

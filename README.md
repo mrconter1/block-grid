@@ -18,7 +18,7 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 |---|---|
 | WASD / arrows | walk (follows the camera: W is away from it) |
 | Shift | run |
-| Space | jump; J toggles autojump up one-block steps |
+| Space | jump (one block up; two is a wall) |
 | Mouse wheel | camera distance (zoom) |
 | Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
 | Hover a block | its type, coordinates and height |
@@ -43,7 +43,7 @@ Programs run on their own thread in lockstep with the game and only get axioms:
 | `jump()` | jump if on the ground (clears one block, never two) |
 | `wait(s)`, `say(text)`, `now()`, `print(...)` | |
 
-There is no pathfinding, following or autojump for Claude: it builds those itself.
+There is no pathfinding, following or automatic jumping: Claude builds those itself.
 
 ## Logs
 
