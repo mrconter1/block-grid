@@ -87,6 +87,8 @@ dig(x, y, z)              break at the block in that cell for ONE frame; keep ca
                           eyes ({1.4} above your feet) to the block's centre.
 place(x, y, z) -> bool    put one block of your selected slot into that cell (one frame). The cell must
                           be air or water, within reach, nobody in it, and next to a block it can attach to.
+                          You can place at most 3 blocks a second: a place() sooner than 1/3 s after the
+                          last one returns False and does nothing, so wait(0.34) between placements.
 items() -> list           [{{"kind", "x", "y", "z"}}] blocks lying on the ground within {VIEW_RADIUS:.0f} blocks
 inventory() -> list       your 36 slots: None or {{"kind": str, "count": int}}; 0-8 are the item bar
 selected() -> int         your selected item bar slot; select(i) chooses slot i (0-8)

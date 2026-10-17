@@ -40,6 +40,7 @@ from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_
                    WALK_SPEED, WATER, Character, generate_world)
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
+PLACE_INTERVAL = 1 / 3  # agents place at most 3 blocks a second
 NPC_NAME = "Claude"
 PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
@@ -265,6 +266,7 @@ def main():
     breaking = False               # left button held over the world
     npc_breaker = Breaker()
     npc_dug_at = -1.0  # game time of Claude's last dig() call: progress survives short pauses
+    npc_placed_at = -1.0  # game time of Claude's last placed block: at most 3 per second
 
     def eyes_reach(char, x, y, z):
         """Is the centre of cell (x, y, z) within reach of a character's eyes?"""
@@ -288,6 +290,9 @@ def main():
         return round(npc_breaker.fraction(world), 3)
 
     def npc_place(cell):
+        nonlocal npc_placed_at
+        if game_time - npc_placed_at < PLACE_INTERVAL:
+            return False
         x, y, z = cell
         kind = npc_inv.selected_kind
         attached = any(world.blocking(x + dx, y + dy, z + dz) for dx, dy, dz in
@@ -295,6 +300,7 @@ def main():
         if kind is None or not eyes_reach(npc, x, y, z) or not cell_free(x, y, z) or not attached:
             return False
         world.set_block(x, y, z, npc_inv.take_selected())
+        npc_placed_at = game_time
         log.info("%s placed %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
         return True
 
