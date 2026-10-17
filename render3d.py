@@ -548,17 +548,28 @@ class Renderer3D:
 
     # --- drawing ---------------------------------------------------------------------
 
-    def outline(self, tx, ty, color, alpha):
-        """Line vertices around the top of column (tx, ty), lifted a hair to avoid z-fighting."""
-        z = self.world.height[ty][tx] + 0.02
+    def hover_block(self, tx, ty, color):
+        """(faces, edges) vertex lists for the top block of column (tx, ty), grown a hair so
+        the tint sits on top of the real faces: 6 faces as triangles, 12 edges as lines."""
+        e = 0.012
+        z1 = self.world.height[ty][tx] + e
+        z0 = max(0, self.world.height[ty][tx] - 1) - e
+        x0, x1, y0, y1 = tx - e, tx + 1 + e, -(ty - e), -(ty + 1 + e)
         c = [v / 255 for v in color]
-        pts = [(tx, -ty, z), (tx + 1, -ty, z), (tx + 1, -ty - 1, z), (tx, -ty - 1, z)]
-        out = []
-        for i in range(4):
-            for p in (pts[i], pts[(i + 1) % 4]):
-                out.extend(p)
-                out.extend(c)
-        return out
+        p = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]  # 8 corners
+        quads = [(4, 5, 7, 6), (0, 2, 3, 1), (1, 3, 7, 5), (0, 4, 6, 2), (2, 6, 7, 3), (0, 1, 5, 4)]
+        faces = []
+        for a, b, cc, d in quads:
+            for i in (a, b, cc, a, cc, d):
+                faces.extend(p[i])
+                faces.extend(c)
+        edges = []
+        for a, b in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7),
+                     (0, 4), (1, 5), (2, 6), (3, 7)):
+            for i in (a, b):
+                edges.extend(p[i])
+                edges.extend(c)
+        return faces, edges
 
     def box(self, x, y, z, w, h, color):
         """World-format vertices (6 per face, no index) for a character box centred on
@@ -654,17 +665,25 @@ class Renderer3D:
             vbo.release()
 
         if hover:
+            # the whole hovered block lights up: a tint over its visible faces, plus its edges
             tx, ty, color, alpha = hover
-            vbo = ctx.buffer(np.array(self.outline(tx, ty, color, alpha), dtype=np.float32).tobytes())
-            vao = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f", "in_pos", "in_color")])
-            ctx.disable(moderngl.DEPTH_TEST)  # always visible, even where a hill hides the block's top
+            faces, edges = self.hover_block(tx, ty, color)
+            ctx.enable(moderngl.DEPTH_TEST)
             ctx.enable(moderngl.BLEND)
+            ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+            ctx.depth_func = "<="
+            ctx.screen.depth_mask = False
             self.flat_prog["mvp"].write(mvp)
-            self.flat_prog["alpha"].value = 0.9 * alpha
-            ctx.line_width = 2.0
-            vao.render(moderngl.LINES)
-            vao.release()
-            vbo.release()
+            for data, mode, a in ((faces, moderngl.TRIANGLES, 0.30), (edges, moderngl.LINES, 0.85)):
+                vbo = ctx.buffer(np.array(data, dtype=np.float32).tobytes())
+                vao = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f", "in_pos", "in_color")])
+                self.flat_prog["alpha"].value = a * alpha
+                ctx.line_width = 2.0
+                vao.render(mode)
+                vao.release()
+                vbo.release()
+            ctx.screen.depth_mask = True
+            ctx.depth_func = "<"
 
         # UI on top
         ctx.disable(moderngl.DEPTH_TEST)
