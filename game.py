@@ -233,7 +233,7 @@ def main():
                 brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
 
     zoom = 32
-    show_grid = True
+    show_grid = False  # G turns block edges on
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying

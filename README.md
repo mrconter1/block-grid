@@ -24,7 +24,7 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 | Click stone | pick up its top block; click another column to place it |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
-| G | grid lines |
+| G | block edges (off by default) |
 | Esc | quit |
 
 ## Claude
