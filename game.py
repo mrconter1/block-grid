@@ -6,7 +6,7 @@ Controls:
     WASD / arrow keys   walk
     Shift               run
     Space               jump
-    Ctrl + mouse        rotate the camera
+    Middle mouse drag   rotate the camera (or hold Ctrl and move the mouse)
     Ctrl + wheel        zoom
     Mouse wheel         step through the item bar
     Hover a block       see what it is
@@ -144,7 +144,7 @@ class Hud:
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.font = font(pygame, "consolas", 18)
         self.help = self.Texture.from_surface(canvas, self.font.render(
-            "WASD walk  Space jump  hold left break  right click place  wheel/1-9 slot  E inventory  Ctrl+mouse rotate  Ctrl+wheel zoom  T chat",
+            "WASD walk  Space jump  hold left break  right click place  wheel/1-9 slot  E inventory  middle-drag rotate  Ctrl+wheel zoom  T chat",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
@@ -435,7 +435,12 @@ def main():
                     hit = view.pick_block(*event.pos)
                     if hit:
                         place_block(hit)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 2 and not inv_ui.open and not rotating:
+                # hold the middle button (or Ctrl) and move the mouse to turn the camera
+                rotating, rotate_from = True, event.pos
+                pygame.mouse.set_relative_mode(True)
             elif ((event.type == pygame.KEYUP and event.key in (pygame.K_LCTRL, pygame.K_RCTRL))
+                  or (event.type == pygame.MOUSEBUTTONUP and event.button == 2)
                   or event.type == pygame.WINDOWFOCUSLOST) and rotating:
                 rotating = False
                 pygame.mouse.set_relative_mode(False)

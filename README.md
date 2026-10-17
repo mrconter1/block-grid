@@ -19,7 +19,7 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | WASD / arrows | walk (follows the camera: W is away from it) |
 | Shift | run |
 | Space | jump (one block up; two is a wall) |
-| Ctrl + mouse | rotate the camera (sideways) and tilt it (up/down) |
+| Middle mouse drag (or Ctrl + mouse) | rotate the camera (sideways) and tilt it (up/down) |
 | Ctrl + wheel | camera distance (zoom) |
 | Mouse wheel | step through the item bar |
 | Hover a block | its type, coordinates and height |
