@@ -276,7 +276,10 @@ def main():
                  "picked up" if action == "pick" else "placed", tx, ty, world.height[ty][tx], stones)
 
     def mouse_on(char, mx, my):
-        x0, y0, x1, y1 = view.screen_box(char)
+        box = view.screen_box(char)
+        if box is None:
+            return False
+        x0, y0, x1, y1 = box
         return x0 - 4 <= mx <= x1 + 4 and y0 - 4 <= my <= y1 + 4
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
@@ -378,6 +381,7 @@ def main():
         player.physics(world, dt)
         # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
+        view.time = game_time
         body.tick(dt, game_time)
         npc.physics(world, dt)
         if (npc.x, npc.y, npc.z) != npc_last_pos:
@@ -431,13 +435,15 @@ def main():
                                     mx + 16, my + 18, hover_alpha)
         head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
         feet = view.to_screen(npc.x, npc.y, npc.z)
-        label_top = labels.draw_label(f"{NPC_NAME}  ..." if brain.busy else
-                                      "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - 4)
-        if body.description:
-            labels.draw_status(body.description, int(feet[0]), int(feet[1]) + 6)
-        chat.draw_bubble(id(npc), int(head[0]), label_top - 2)
+        if head and feet:  # nothing for a character behind the camera
+            label_top = labels.draw_label(f"{NPC_NAME}  ..." if brain.busy else
+                                          "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - 4)
+            if body.description:
+                labels.draw_status(body.description, int(feet[0]), int(feet[1]) + 6)
+            chat.draw_bubble(id(npc), int(head[0]), label_top - 2)
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
-        chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
+        if phead:
+            chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
         fps = 1 / refresh if refresh else 0
         if show_debug:
             hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"

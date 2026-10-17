@@ -6,14 +6,19 @@ import random
 import numpy as np
 
 GRID_W = GRID_H = 250
-MAX_HEIGHT = 32
-SEA_LEVEL = 4      # water surface: water fills up to this height
+MAX_HEIGHT = 40
+SEA_LEVEL = 8      # water surface: water fills every open cell below this height
 WALK_SPEED = 6.0   # blocks per second
 RUN_SPEED = 12.0
 CHAR_SIZE = 0.7    # footprint, in blocks
 CHAR_HEIGHT = 1.6
 GRAVITY = 30.0     # blocks per second squared
 JUMP_SPEED = 8.7   # rises ~1.26 blocks: clears one block, never two
+SWIM_SPEED = 0.55  # horizontal speed factor in water
+SWIM_UP = 3.6      # blocks per second upwards while swimming
+WATER_GRAVITY = 9.0
+SINK_SPEED = 2.2
+LEAP_SPEED = 10.0  # out of the water onto a bank: rises ~1.67 blocks from floating height
 
 AIR, GRASS, DIRT, SAND, WATER, STONE = range(6)
 TILE_NAMES = {GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone"}
@@ -24,8 +29,8 @@ TILE_COLORS = {
     WATER: (52, 104, 186),
     STONE: (118, 118, 124),
 }
-BLOCKING = np.zeros(8, dtype=bool)   # what characters cannot walk through
-BLOCKING[[GRASS, DIRT, SAND, WATER, STONE]] = True
+BLOCKING = np.zeros(8, dtype=bool)   # what characters cannot walk through (water can be swum in)
+BLOCKING[[GRASS, DIRT, SAND, STONE]] = True
 
 
 def value_noise(w, h, cell, rng):
@@ -127,8 +132,8 @@ class World:
     def place_top(self, x, y, kind):
         self.set_block(x, y, int(self.height[y, x]), kind)
 
-    def walkable(self, x, y):
-        return self.inside(x, y) and self.top[y, x] != WATER
+    def water(self, x, y, z):
+        return self.inside(x, y) and 0 <= z < MAX_HEIGHT and self.voxels[y, x, z] == WATER
 
 
 def generate_world(seed=None):
@@ -141,7 +146,9 @@ def generate_world(seed=None):
         for x in range(GRID_W):
             n = coarse[y][x] * 0.75 + fine[y][x] * 0.25
             if n < 0.30:
-                height[y, x], top[y, x] = SEA_LEVEL, WATER
+                # sea floor: one block under the surface at the shore, deeper further out
+                height[y, x] = max(2, SEA_LEVEL - 1 - int((0.30 - n) * 45))
+                top[y, x] = SAND
                 continue
             # gentle rolling land, then much steeper mountains (cliffs that need a path)
             h = SEA_LEVEL + 1 + (n - 0.30) * 14
@@ -161,12 +168,13 @@ def generate_world(seed=None):
     spawn_h = max(SEA_LEVEL + 1, height[cy, cx])
     height[cy - 5:cy + 6, cx - 5:cx + 6] = spawn_h
     top[cy - 5:cy + 6, cx - 5:cx + 6] = GRASS
-    # fill the voxels column by column: top block, then the layers under it
+    # fill the voxels column by column: top block, the layers under it, and water above
+    # the ground up to sea level
     voxels = np.zeros((GRID_H, GRID_W, MAX_HEIGHT), dtype=np.uint8)
     for z in range(MAX_HEIGHT):
         depth = height - 1 - z
         layer = layer_types(top, depth)
-        voxels[:, :, z] = np.where(depth >= 0, layer, AIR)
+        voxels[:, :, z] = np.where(depth >= 0, layer, WATER if z < SEA_LEVEL else AIR)
     return World(voxels)
 
 
@@ -177,6 +185,7 @@ class Character:
         self.x, self.y, self.z = x, y, z
         self.vz = 0.0
         self.on_ground = False
+        self.in_water = False
 
     def footprint(self, x, y):
         half = CHAR_SIZE / 2
@@ -210,6 +219,8 @@ class Character:
         """Horizontal move, each axis separately so characters slide along walls.
         Returns True if the character moved at all."""
         moved = False
+        if self.in_water:
+            dx, dy = dx * SWIM_SPEED, dy * SWIM_SPEED
         if dx and not self.blocked(world, self.x + dx, self.y, self.z):
             self.x += dx
             moved = True
@@ -219,16 +230,43 @@ class Character:
         return moved
 
     def jump(self):
+        """On the ground: a jump. In water: swim up, or leap out when the upper body is
+        already out of the water (that is how you get up onto the shore)."""
+        if self.in_water:
+            if not self.water_at(self._world, 0.9):
+                self.vz = max(self.vz, LEAP_SPEED)
+            else:
+                self.vz = max(self.vz, SWIM_UP)
+            return True
         if not self.on_ground:
             return False
         self.vz, self.on_ground = JUMP_SPEED, False
         return True
 
+    _world = None
+
+    def water_at(self, world, height):
+        """Is there water at this height above the feet (in the column under the centre)?"""
+        return world is not None and world.water(math.floor(self.x), math.floor(self.y),
+                                                 math.floor(self.z + height))
+
     def physics(self, world, dt):
+        self._world = world
+        self.in_water = self.water_at(world, 0.4)
         floor = self.floor(world)
         if self.z < floor:          # something appeared at our feet; stand on it
             self.z, self.vz = float(floor), 0.0
-        if self.z > floor or self.vz > 0:
+        if self.in_water and (self.z > floor or self.vz > 0):
+            # buoyant: slow sinking, and swimming up does not stop at once
+            self.vz = max(-SINK_SPEED, self.vz - WATER_GRAVITY * dt)
+            new_z = self.z + self.vz * dt
+            if self.vz > 0 and self.blocked(world, self.x, self.y, new_z):
+                self.vz = 0.0
+            else:
+                self.z = new_z
+            if self.z <= floor:
+                self.z, self.vz = float(floor), 0.0
+        elif self.z > floor or self.vz > 0:
             self.vz -= GRAVITY * dt
             new_z = self.z + self.vz * dt
             if self.vz > 0 and self.blocked(world, self.x, self.y, new_z):

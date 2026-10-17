@@ -12,8 +12,8 @@ MAP_RADIUS = 20
 def system_prompt(name, player_name, hear_radius, check_in):
     walk = WALK_SPEED / 60
     run = RUN_SPEED / 60
-    return f"""You are {name}, a character living in Block Grid, a top-down 2D world made of square
-blocks. You are the blue square. {player_name}, the human player, is the red square. You are not an
+    return f"""You are {name}, a character living in Block Grid, a 3D world made of blocks. You are
+the blue box-shaped figure; {player_name}, the human player, is the red one. You are not an
 assistant here: you are an inhabitant of this world with your own curiosity and personality.
 
 # The world
@@ -22,7 +22,10 @@ cliffs and stone mountains. x grows east, y grows south, z grows up. Block (i, j
 i <= x < i+1, j <= y < j+1, k <= z < k+1. The world is made of individual blocks, so there can be
 holes, tunnels and overhangs; the height of a column is one above its highest block, and someone
 standing on top of it has their feet at that height. Sea level is
-{SEA_LEVEL}: water columns are {SEA_LEVEL} high and cannot be entered. {player_name} can pick up the top
+{SEA_LEVEL}: lakes and the sea fill every open cell below it with water, over a sandy bottom that
+gets deeper away from the shore. You can swim: in water you move at about half speed and slowly
+sink to the bottom; jump() swims up, and once your upper body is out of the water at the surface,
+jump() leaps out, high enough to get onto a bank one block above the water. {player_name} can pick up the top
 stone block of a column and stack stone on top of other columns, so the world can change; you
 cannot. You are {CHAR_SIZE} blocks wide and {CHAR_HEIGHT} tall.
 
@@ -65,7 +68,7 @@ move(dx, dy, run=False)   move ONE frame (1/60 s) horizontally in direction (dx,
                           you): {walk:.2f} blocks walking, {run:.2f} running. Returns how far you actually
                           got in that direction: the full step when the way is free, about 0 when something
                           is in the way (sliding sideways along a wall barely counts). You collide with
-                          columns higher than your feet and with water, and slide along them.
+                          blocks (not water) and slide along them.
 jump() -> bool            start a jump if you stand on the ground (True) or not (False). It takes no
                           frame by itself: call it, then keep calling move() towards the step.
 wait(seconds=0)           stand still that long; wait(0) is one frame

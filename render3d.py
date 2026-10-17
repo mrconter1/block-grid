@@ -18,7 +18,7 @@ import math
 import moderngl
 import numpy as np
 
-from world import BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, TILE_COLORS
+from world import AIR, BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, SEA_LEVEL, TILE_COLORS, WATER
 
 CHUNK = 32
 PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
@@ -38,6 +38,8 @@ WORLD_VS = """
 #version 330
 uniform mat4 mvp;
 uniform mat4 light_mvp;
+uniform float water;        // 1 while drawing the water surface
+uniform float time;
 in vec3 in_pos;
 in vec3 in_color;
 in vec3 in_normal;
@@ -48,13 +50,21 @@ out vec2 v_uv;
 out vec4 v_light;
 out vec3 v_pos;
 void main() {
-    gl_Position = mvp * vec4(in_pos, 1.0);
+    vec3 pos = in_pos;
+    vec3 normal = in_normal;
+    if (water > 0.5 && in_normal.z > 0.5) {
+        // gentle waves: a few crossing swells, and a normal that leans with them
+        float a = pos.x * 0.9 + time * 1.3, b = pos.y * 0.7 - time * 1.1, c = (pos.x + pos.y) * 0.45 + time * 0.8;
+        pos.z += 0.045 * (sin(a) + sin(b)) + 0.03 * sin(c);
+        normal = normalize(vec3(-0.06 * cos(a) - 0.02 * cos(c), -0.05 * cos(b) - 0.02 * cos(c), 1.0));
+    }
+    gl_Position = mvp * vec4(pos, 1.0);
     v_color = in_color;
-    v_normal = in_normal;
+    v_normal = normal;
     v_uv = in_uv;
-    v_pos = in_pos;
+    v_pos = pos;
     // look the shadow up a little off the surface, along the normal: no acne, no gaps
-    v_light = light_mvp * vec4(in_pos + in_normal * 0.06, 1.0);
+    v_light = light_mvp * vec4(pos + normal * 0.06, 1.0);
 }
 """
 
@@ -67,6 +77,8 @@ uniform vec3 focus;         // the player, for distance haze
 uniform vec3 sky_horizon;
 uniform float fog_start;
 uniform float fog_end;
+uniform float water;
+uniform float sea_level;
 uniform sampler2DShadow shadow_map;
 in vec3 v_color;
 in vec3 v_normal;
@@ -98,10 +110,23 @@ void main() {
     vec3 sun_light = vec3(1.0, 0.93, 0.82) * 1.5 * ndl * shadow;
     vec3 sky_light = mix(vec3(0.15, 0.13, 0.10), vec3(0.28, 0.36, 0.50), 0.5 + 0.5 * n.z);  // bounce .. sky
     vec3 color = albedo * (sun_light + sky_light);
-    // water: a sun glint
-    if (v_color.b > v_color.r * 1.6 && v_color.b > v_color.g * 1.15 && n.z > 0.5) {
-        vec3 h = normalize(sun + normalize(eye - v_pos));
-        color += vec3(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 90.0) * 1.6 * shadow;
+    if (water < 0.5 && v_pos.z < sea_level - 0.01) {
+        // under water: light is absorbed with depth, red first, so the bottom turns dark blue-green
+        float depth = sea_level - v_pos.z;
+        color *= exp(-depth * vec3(0.55, 0.28, 0.18));
+    }
+    float alpha = 1.0;
+    if (water > 0.5) {
+        // see-through at your feet, more mirror-like towards the horizon, and sun glints
+        vec3 v = normalize(eye - v_pos);
+        float fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+        vec3 deep = vec3(0.010, 0.050, 0.110);              // the colour water takes on with depth
+        color = mix(deep, color, 0.25);
+        vec3 sky = pow(sky_horizon, vec3(2.2)) * 1.2;
+        color = mix(color, sky, fresnel * 0.6);
+        vec3 h = normalize(sun + v);
+        color += vec3(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 120.0) * 3.0 * shadow;
+        alpha = mix(0.72, 0.96, fresnel);
     }
     color = aces(color * 0.6);
     vec2 w = fwidth(v_uv);
@@ -110,7 +135,7 @@ void main() {
     color *= 1.0 - 0.25 * (1.0 - clamp(min(ex, ey), 0.0, 1.0)) * grid;
     color = pow(color, vec3(1.0 / 2.2));
     float haze = smoothstep(fog_start, fog_end, distance(v_pos.xy, focus.xy));
-    f_color = vec4(mix(color, sky_horizon, haze), 1.0);
+    f_color = vec4(mix(color, sky_horizon, haze), mix(alpha, 1.0, haze));
 }
 """
 
@@ -342,6 +367,7 @@ class Renderer3D:
         self.yaw = math.radians(45)      # camera sits south-east of the player
         self.pitch = math.radians(38)
         self.mvp = np.identity(4)
+        self.time = 0.0                  # seconds, for the waves
         self.chunks = {}
         world.dirty.clear()
         for cy in range(0, GRID_H, CHUNK):
@@ -362,8 +388,9 @@ class Renderer3D:
         V = np.zeros((y1 - cy + 2, x1 - cx + 2, MAX_HEIGHT + 2), dtype=np.uint8)
         gy0, gy1, gx0, gx1 = max(cy - 1, 0), min(y1 + 1, GRID_H), max(cx - 1, 0), min(x1 + 1, GRID_W)
         V[gy0 - (cy - 1):gy1 - (cy - 1), gx0 - (cx - 1):gx1 - (cx - 1), 1:-1] = w.voxels[gy0:gy1, gx0:gx1]
-        solid = BLOCKING[V]          # opaque for drawing: everything that is not air
+        solid = BLOCKING[V]          # opaque: everything but air and water
         solid[:, :, 0] = True
+        wet = V == WATER
         inner = solid[1:-1, 1:-1, 1:-1]
 
         corners_l, colors_l, normals_l, ao_l = [], [], [], []
@@ -398,19 +425,51 @@ class Renderer3D:
             colors_l.append(COLOR_TABLE[kinds] + jitter(wx * 7 + wz * 3, wy + wz * 5)[:, None])
             normals_l.append(np.broadcast_to(np.array((nx, -ny, nz), dtype=np.float32), (len(yy), 3)))
 
+        # water: faces of water cells that touch air (mostly the surface), the top lowered a
+        # little so the shore stands out of it
+        wq_corners, wq_normals = [], []
+        inner_wet = wet[1:-1, 1:-1, 1:-1]
+        air = (V == AIR)
+        air[:, :, 0] = False
+        for normal, corners in FACES:
+            nx, ny, nz = normal
+            neighbour_air = air[1 + ny:air.shape[0] - 1 + ny, 1 + nx:air.shape[1] - 1 + nx, 1 + nz:air.shape[2] - 1 + nz]
+            yy, xx, zz = np.nonzero(inner_wet & neighbour_air)
+            if not len(yy):
+                continue
+            wx, wy, wz = xx + cx, yy + cy, zz
+            quad = []
+            for c in corners:
+                top = 0.88 if c[2] == 1 else 0.0
+                quad.append(np.stack([(wx + c[0]).astype(np.float32), -(wy + c[1]).astype(np.float32),
+                                      (wz + top).astype(np.float32)], 1))
+            wq_corners.append(np.stack(quad, 1))
+            wq_normals.append(np.broadcast_to(np.array((nx, -ny, nz), dtype=np.float32), (len(yy), 3)))
+
         old = self.chunks.pop((cx, cy), None)
         if old:
             for res in old:
-                res.release()
-        if not corners_l:
-            return
-        verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
-                                      np.concatenate(normals_l), np.concatenate(ao_l))
-        vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
-        vao = self.ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")],
-                                    ibo)
-        shadow_vao = self.ctx.vertex_array(self.shadow_prog, [(vbo, "3f 3x4 3x4 2x4", "in_pos")], ibo)
-        self.chunks[(cx, cy)] = (vao, shadow_vao, vbo, ibo)
+                if res is not None:
+                    res.release()
+        resources = [None] * 7
+        if corners_l:
+            verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
+                                          np.concatenate(normals_l), np.concatenate(ao_l))
+            vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
+            resources[0] = self.ctx.vertex_array(
+                self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], ibo)
+            resources[1] = self.ctx.vertex_array(self.shadow_prog, [(vbo, "3f 3x4 3x4 2x4", "in_pos")], ibo)
+            resources[2], resources[3] = vbo, ibo
+        if wq_corners:
+            corners = np.concatenate(wq_corners)
+            n = len(corners)
+            colors = np.broadcast_to(COLOR_TABLE[WATER], (n, 3)).astype(np.float32)
+            verts, idx = quads_to_buffers(corners, colors, np.concatenate(wq_normals), np.ones((n, 4), np.float32))
+            wvbo, wibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
+            resources[4] = self.ctx.vertex_array(
+                self.world_prog, [(wvbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], wibo)
+            resources[5], resources[6] = wvbo, wibo
+        self.chunks[(cx, cy)] = tuple(resources)
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
@@ -474,8 +533,10 @@ class Renderer3D:
         self.light_mvp = ortho(half, half, 50.0, 400.0) @ view
 
     def to_screen(self, x, y, z):
-        """World point -> window pixel (x, y)."""
+        """World point -> window pixel (x, y), or None when it is behind the camera."""
         clip = self.mvp @ np.array([x, -y, z, 1.0])
+        if clip[3] <= 0.05:
+            return None
         sw, sh = self.size
         return (clip[0] / clip[3] + 1) * 0.5 * sw, (1 - clip[1] / clip[3]) * 0.5 * sh
 
@@ -518,7 +579,7 @@ class Renderer3D:
             x, y, z = cell
             if z < 0 or (z >= MAX_HEIGHT and d[2] > 0):
                 return None
-            if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z]:
+            if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z] not in (AIR, WATER):
                 return (x, y, z), normal
             axis = min(range(3), key=lambda i: t_next[i])
             t = t_next[axis]
@@ -533,10 +594,13 @@ class Renderer3D:
         return (hit[0][0], hit[0][1]) if hit else None
 
     def screen_box(self, char):
-        """Screen rectangle (x0, y0, x1, y1) around a character's box."""
+        """Screen rectangle (x0, y0, x1, y1) around a character's box, or None if any of it
+        is behind the camera."""
         h = CHAR_SIZE / 2
         pts = [self.to_screen(char.x + dx, char.y + dy, char.z + dz)
                for dx in (-h, h) for dy in (-h, h) for dz in (0, CHAR_HEIGHT)]
+        if None in pts:
+            return None
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         return min(xs), min(ys), max(xs), max(ys)
 
@@ -609,8 +673,9 @@ class Renderer3D:
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.BLEND)
         self.shadow_prog["light_mvp"].write(light_mvp)
-        for _vao, shadow_vao, _vbo, _ibo in self.chunks.values():
-            shadow_vao.render()
+        for res in self.chunks.values():
+            if res[1]:
+                res[1].render()
         if char_vbo:
             sv = ctx.vertex_array(self.shadow_prog, [(char_vbo, "3f 3x4 3x4 2x4", "in_pos")])
             sv.render()
@@ -637,8 +702,12 @@ class Renderer3D:
         prog["grid"].value = 1.0 if show_grid else 0.0
         self.shadow_tex.use(1)
         prog["shadow_map"].value = 1
-        for vao, _sv, _vbo, _ibo in self.chunks.values():
-            vao.render()
+        prog["water"].value = 0.0
+        prog["time"].value = self.time
+        prog["sea_level"].value = float(SEA_LEVEL)
+        for res in self.chunks.values():
+            if res[0]:
+                res[0].render()
 
         if char_vbo:
             vbo = char_vbo
@@ -657,6 +726,19 @@ class Renderer3D:
             ctx.depth_func = "<"
             sil.release()
             vbo.release()
+
+        # water last: see-through, so what is under it was drawn first; no depth writes so
+        # overlapping water does not hide itself
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+        ctx.screen.depth_mask = False
+        prog["water"].value = 1.0
+        prog["grid"].value = 0.0
+        for res in self.chunks.values():
+            if res[4]:
+                res[4].render()
+        prog["water"].value = 0.0
+        ctx.screen.depth_mask = True
 
         if hover:
             # the whole hovered block lights up: a tint over its visible faces, plus its edges
