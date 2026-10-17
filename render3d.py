@@ -422,8 +422,8 @@ class Renderer3D:
 
         verts = []
         for char, color, highlight in characters:
-            if highlight:
-                verts += self.box(char.x, char.y, char.z, CHAR_SIZE + 0.12, CHAR_HEIGHT + 0.06, (255, 255, 255))
+            if highlight:  # lighter, as if lit up
+                color = tuple(int(c + (255 - c) * 0.45) for c in color)
             verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
         if verts:
             vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes())
