@@ -243,7 +243,7 @@ def main():
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
         player is within earshot, and Claude hears it if it is within earshot."""
-        chat.bubble(id(speaker), text)
+        chat.bubble(id(speaker), text, name, color)
         apart = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
         chat_log.info("<%s> at (%.1f, %.1f), %.1f blocks apart%s: %s", name, speaker.x, speaker.y, apart,
                       "" if apart <= HEAR_RADIUS else " (out of earshot)", text)
@@ -543,6 +543,7 @@ def main():
                 hover = (hx, hy, hz, normal, color, hover_alpha)
                 labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
                                     + (f"   {hint}" if hint else ""), mx + S(16), my + S(18), hover_alpha)
+        bubble_spots = []
         head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
         feet = view.to_screen(npc.x, npc.y, npc.z)
         if head and feet:  # nothing for a character behind the camera
@@ -550,10 +551,11 @@ def main():
                                           "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - S(4))
             if body.description:
                 labels.draw_status(body.description, int(feet[0]), int(feet[1]) + S(6))
-            chat.draw_bubble(id(npc), int(head[0]), label_top - S(2))
+            bubble_spots.append((id(npc), int(head[0]), label_top - S(2)))
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         if phead:
-            chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - S(8))
+            bubble_spots.append((id(player), int(phead[0]), int(phead[1]) - S(8)))
+        chat.draw_bubbles(bubble_spots)
         fps = 1 / refresh if refresh else 0
         if show_debug:
             hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
