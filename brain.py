@@ -36,6 +36,16 @@ TOOLS = [
             "code": {"type": "string", "description": "Python source. Runs top to bottom as a script."}},
             "required": ["description", "code"]}}},
     {"type": "function", "function": {
+        "name": "plan",
+        "description": "Set or update your plan for a task that takes more than one program: the steps, "
+                       "and which one you are on. It shows in your status on every wake and under you in "
+                       "the game, so everyone can see how far you are. Call it with an empty list when the "
+                       "task is done or dropped.",
+        "parameters": {"type": "object", "properties": {
+            "steps": {"type": "array", "items": {"type": "string"},
+                      "description": "The steps, a few words each, in order. Omit to keep the current steps."},
+            "current": {"type": "integer", "description": "The step you are on now, counting from 1."}}}}},
+    {"type": "function", "function": {
         "name": "stop_program",
         "description": "Stop the running program. You stand still afterwards.",
         "parameters": {"type": "object", "properties": {}}}},
@@ -59,6 +69,7 @@ class Brain:
         self.check_in = check_in   # seconds of quiet before waking anyway; 0 = only on events
         self.last_done = time.perf_counter()
         self.retry_at, self.failures = 0.0, 0  # back-off after a failed model call
+        self.plan, self.plan_step = [], 0      # the steps of the current task, and the one it is on (1..)
 
     def notify(self, text):
         self.log.info("event queued: %s", text.splitlines()[0] if text else text)
@@ -97,7 +108,12 @@ class Brain:
             for _ in range(MAX_ROUNDS):
                 live = list(self.history)
                 live[mark] = {"role": "user", "content": stored + "\n\n" + status}
-                msg = llm.complete(self._with_cache_marks(live, mark), tools=self.tools)
+                results = {}
+
+                def run_now(call):   # streamed: each call acts the moment it is complete
+                    results[call["id"]] = self._safe_execute(call)
+
+                msg = llm.complete(self._with_cache_marks(live, mark), tools=self.tools, on_tool_call=run_now)
                 calls = msg.get("tool_calls") or []
                 if msg.get("content"):
                     self.log.info("thought:\n%s", gamelog.indent(msg["content"]))
@@ -112,11 +128,7 @@ class Brain:
                 acted = True
                 failed = False
                 for call in calls:
-                    try:
-                        result = self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
-                    except Exception as e:  # one broken tool call must not cost the whole turn
-                        self.log.exception("tool %s raised", call["function"]["name"])
-                        result = f"error: {type(e).__name__}: {e}"
+                    result = results.get(call["id"]) or self._safe_execute(call)
                     failed = failed or result.startswith("error")
                     self.history.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if not failed:
@@ -138,6 +150,13 @@ class Brain:
         finally:
             self.last_done = time.perf_counter()
             self.busy = False
+
+    def _safe_execute(self, call):
+        try:
+            return self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
+        except Exception as e:  # one broken tool call must not cost the whole turn
+            self.log.exception("tool %s raised", call["function"]["name"])
+            return f"error: {type(e).__name__}: {e}"
 
     def _execute(self, name, raw_args):
         try:
@@ -169,6 +188,14 @@ class Brain:
                 return f"error: SyntaxError line {e.lineno}: {e.msg}. The program was not started."
             self.actions.put(("run", code, str(args.get("description", "program"))[:60]))
             return "started"
+        if name == "plan":
+            steps = args.get("steps")
+            if steps is not None:
+                self.plan = [str(st)[:60] for st in steps][:12]
+                self.plan_step = 1 if self.plan else 0
+            if args.get("current") is not None and self.plan:
+                self.plan_step = max(1, min(len(self.plan), int(args["current"])))
+            return f"plan: step {self.plan_step} of {len(self.plan)}" if self.plan else "plan cleared"
         if name == "stop_program":
             self.actions.put(("stop",))
             return "stopped"

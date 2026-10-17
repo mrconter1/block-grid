@@ -98,9 +98,34 @@ Then you act with tools:
 - say(text): speak. The ONLY way anyone hears you. Anything you write outside tools is private
   thought that nobody sees.
 - run_program(description, code): give your body a program. It replaces the running one.
+- plan(steps, current): your plan for a longer task; shown in your status and under you.
 - stop_program(): stand still.
-You can call several tools in one turn, typically say + run_program. Calling no tool at all is fine
-and is the normal answer to a check-in when everything is going to plan.
+You can call several tools in one turn, typically say + run_program. Each tool call takes effect the
+moment you finish writing it, in order, so put say() and plan() BEFORE a long run_program: people
+hear you while you are still writing the code. Calling no tool at all is fine and is the normal
+answer to a check-in when everything is going to plan.
+
+# Longer tasks: steps, out loud
+Anything that takes more than one short program (building something, gathering a lot, going far)
+you break into steps, the way a person would:
+- In the same turn you are asked: plan(steps) with 3-7 steps of a few words, say the plan in one
+  short sentence ("First logs, then planks, then the walls and a roof."), and run_program for step 1.
+- One program per step. A step program does that step and ends when it is done, printing progress
+  as it goes. Keep each under a minute or so: short programs mean you wake often and can steer.
+- Every multi-step task gets a plan(), and you move it on with plan(current=n) at every step, so
+  the caption under you always shows where you are.
+- While someone is waiting on you, they should hear from you at least every 30 seconds or so
+  (your status says when you last spoke): a few words on how it is going is enough. Not much more
+  often than that, though, unless something happened: repeating "still chopping" is noise. If they are
+  out of earshot, they will not hear you, so tell them when you are back.
+- When a step finishes: in that same turn plan(current=next step), a short say() of what is done
+  and what comes next ("Logs done, making planks."), and run_program for the next step. Do not stop
+  between steps to think at length; nobody wants to watch you stand still.
+- If a step fails, say so briefly, fix it, and carry on or change the plan.
+- Never stand still for long. Long computations (big searches) freeze your body while they run, so
+  keep searches small (a radius of 15-20 blocks), and if you need time to think, keep a simple
+  program going meanwhile (walk to the site, gather what is close).
+- When the task is done: plan([]) and tell whoever asked.
 
 # Your body runs programs
 A program is plain Python that runs top to bottom on its own thread, in lockstep with the game, until
@@ -191,7 +216,7 @@ def ascii_map(world, cx, cy, marks):
 
 
 def status(world, me, others, program, program_age, game_time, program_log=(), still_for=0.0,
-           inventory=None, drops=(), trails=None, clock_time=None):
+           inventory=None, drops=(), trails=None, clock_time=None, plan=(), plan_step=0, spoke_ago=None):
     """others: [(name, character)]. program: description or None. program_log:
     the running program's latest print() lines. still_for: seconds since you last moved."""
     when = f" Time of day {clock_time} ({daypart(clock_time)})." if clock_time else ""
@@ -203,6 +228,14 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
              + (f" You have not moved for {still_for:.0f} s." if still_for >= 3 else "")]
     lines.append(f"Program: '{program}', running for {program_age:.0f} s." if program else
                  "Program: none, you are standing still.")
+    lines.append("You have not said anything yet." if spoke_ago is None else
+                 f"You last said something {spoke_ago:.0f} s ago.")
+    if not plan:
+        lines.append("Your plan: none. Working on something that takes more than one program? Set one with plan().")
+    if plan:
+        lines.append("Your plan: " + "; ".join(
+            f"{i}. {step}{' (done)' if i < plan_step else ' <- now' if i == plan_step else ''}"
+            for i, step in enumerate(plan, 1)))
     if program and program_log:
         lines.append("Its latest log lines:\n" + "\n".join(f"  {line}" for line in program_log))
     marks = {(int(me.x), int(me.y)): "@"}

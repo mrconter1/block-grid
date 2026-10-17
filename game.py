@@ -177,6 +177,7 @@ class Agent:
         self.placed_at = -1.0   # game time of its last placed block: at most 3 per second
         self.moved_at, self.last_pos = 0.0, (char.x, char.y, char.z)  # for "you have not moved for N s"
         self.body = self.brain = None
+        self.spoke_at = None    # game time it last said something
 
 
 # --- main loop ----------------------------------------------------------------
@@ -274,7 +275,9 @@ def main():
         own = {a.name: trails[a.name]}   # its own trail first
         own.update((n, t) for n, t in trails.items() if n != a.name)
         return persona.status(world, a.char, seen, program, age, game_time, program_log,
-                              game_time - a.moved_at, a.inv, drops.items, own, clock(view.time_of_day))
+                              game_time - a.moved_at, a.inv, drops.items, own, clock(view.time_of_day),
+                              a.brain.plan, a.brain.plan_step,
+                              None if a.spoke_at is None else game_time - a.spoke_at)
 
     def apart(c1, c2):
         return ((c1.x - c2.x) ** 2 + (c1.y - c2.y) ** 2) ** 0.5
@@ -283,6 +286,9 @@ def main():
         """Say something out loud: a bubble over the speaker, a chat line if the player is within
         earshot, and every agent within earshot hears it."""
         chat.bubble(id(speaker), text, name, color)
+        for a in agents:
+            if a.char is speaker:
+                a.spoke_at = game_time
         d_player = apart(speaker, player)
         chat_log.info("<%s> at (%.1f, %.1f), %.1f blocks from %s%s: %s", name, speaker.x, speaker.y, d_player,
                       PLAYER_NAME, "" if d_player <= HEAR_RADIUS else " (out of earshot)", text)
@@ -742,8 +748,12 @@ def main():
                 label_top = labels.draw_label(f"{a.name}  ..." if a.brain.busy else
                                               "click to talk" if a is hovered else a.name,
                                               int(head[0]), int(head[1]) - S(4))
-                if a.body.description:
-                    labels.draw_status(a.body.description, int(feet[0]), int(feet[1]) + S(6))
+                caption = a.body.description or ""
+                if a.brain.plan:
+                    step = f"step {a.brain.plan_step}/{len(a.brain.plan)}"
+                    caption = f"{step}: {caption}" if caption else f"{step}: {a.brain.plan[a.brain.plan_step - 1]}"
+                if caption:
+                    labels.draw_status(caption, int(feet[0]), int(feet[1]) + S(6))
                 bubble_spots.append((id(a.char), int(head[0]), label_top - S(2)))
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         if phead:

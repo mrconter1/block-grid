@@ -32,8 +32,10 @@ class LLMError(Exception):
     pass
 
 
-def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
-    """One blocking chat completion. Returns the assistant message dict."""
+def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180, on_tool_call=None):
+    """One chat completion. Returns the assistant message dict. With on_tool_call, the answer is
+    streamed and on_tool_call(call) runs for each tool call the moment its arguments are complete,
+    while the model is still writing the rest (so a say() before a long program is heard early)."""
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
         raise LLMError("No OPENROUTER_API_KEY. Put it in block-grid/.env")
@@ -45,6 +47,10 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
     if tools:
         payload["tools"] = tools
     payload["usage"] = {"include": True}  # OpenRouter adds tokens and cost to the response
+    if on_tool_call:
+        payload["stream"] = True
+    if on_tool_call:
+        payload["stream"] = True
     started = time.perf_counter()
     req = urllib.request.Request(
         API_URL,
@@ -57,7 +63,7 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            data = _read_stream(resp, on_tool_call) if on_tool_call else json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
         try:
@@ -79,3 +85,99 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180):
              usage.get("prompt_tokens"), usage.get("completion_tokens"),
              (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0), usage.get("cost") or 0)
     return data["choices"][0]["message"]
+
+
+def _read_stream(resp, on_tool_call):
+    """Assemble a streamed (server-sent events) answer into the shape of a normal response,
+    calling on_tool_call for every tool call as soon as the next one starts or the stream ends."""
+    content, calls, done, usage, model, error = [], [], 0, None, None, None
+
+    def finish_upto(n):
+        nonlocal done
+        while done < n:
+            on_tool_call(calls[done])
+            done += 1
+
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue   # keep-alive comments
+        chunk = line[5:].strip()
+        if chunk == "[DONE]":
+            break
+        event = json.loads(chunk)
+        if "error" in event:
+            error = event["error"]
+            break
+        model = event.get("model", model)
+        usage = event.get("usage") or usage
+        for choice in event.get("choices", []):
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content.append(delta["content"])
+            for tc in delta.get("tool_calls") or []:
+                i = tc.get("index", len(calls) - 1 if calls else 0)
+                if i >= len(calls):
+                    finish_upto(len(calls))   # a new call starts: the ones before it are complete
+                    calls.append({"id": tc.get("id") or f"call_{i}", "type": "function",
+                                  "function": {"name": "", "arguments": ""}})
+                fn = tc.get("function") or {}
+                if tc.get("id"):
+                    calls[i]["id"] = tc["id"]
+                calls[i]["function"]["name"] += fn.get("name") or ""
+                calls[i]["function"]["arguments"] += fn.get("arguments") or ""
+    if error is not None:
+        return {"error": error}
+    finish_upto(len(calls))
+    message = {"role": "assistant", "content": "".join(content)}
+    if calls:
+        message["tool_calls"] = calls
+    return {"model": model, "usage": usage, "choices": [{"message": message}]}
+
+
+def _read_stream(resp, on_tool_call):
+    """Assemble a streamed (server-sent events) answer into the shape of a normal response,
+    calling on_tool_call for every tool call as soon as the next one starts or the stream ends."""
+    content, calls, done, usage, model, error = [], [], 0, None, None, None
+
+    def finish_upto(n):
+        nonlocal done
+        while done < n:
+            on_tool_call(calls[done])
+            done += 1
+
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue   # keep-alive comments
+        chunk = line[5:].strip()
+        if chunk == "[DONE]":
+            break
+        event = json.loads(chunk)
+        if "error" in event:
+            error = event["error"]
+            break
+        model = event.get("model", model)
+        usage = event.get("usage") or usage
+        for choice in event.get("choices", []):
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content.append(delta["content"])
+            for tc in delta.get("tool_calls") or []:
+                i = tc.get("index", len(calls) - 1 if calls else 0)
+                if i >= len(calls):
+                    finish_upto(len(calls))   # a new call starts: the ones before it are complete
+                    calls.append({"id": tc.get("id") or f"call_{i}", "type": "function",
+                                  "function": {"name": "", "arguments": ""}})
+                fn = tc.get("function") or {}
+                if tc.get("id"):
+                    calls[i]["id"] = tc["id"]
+                calls[i]["function"]["name"] += fn.get("name") or ""
+                calls[i]["function"]["arguments"] += fn.get("arguments") or ""
+    if error is not None:
+        return {"error": error}
+    finish_upto(len(calls))
+    message = {"role": "assistant", "content": "".join(content)}
+    if calls:
+        message["tool_calls"] = calls
+    return {"model": model, "usage": usage, "choices": [{"message": message}]}
