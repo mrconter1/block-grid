@@ -275,6 +275,9 @@ class Character:
         self.vz = 0.0
         self.on_ground = False
         self.in_water = False
+        self.facing = math.pi / 2   # direction it faces (radians, 0 = east, pi/2 = south)
+        self.stride = 0.0           # distance walked, drives the walking animation
+        self.walking = 0.0          # 0 standing .. 1 walking, eases in and out
 
     def footprint(self, x, y):
         half = CHAR_SIZE / 2
@@ -310,12 +313,21 @@ class Character:
         moved = False
         if self.in_water:
             dx, dy = dx * SWIM_SPEED, dy * SWIM_SPEED
+        x0, y0 = self.x, self.y
         if dx and not self.blocked(world, self.x + dx, self.y, self.z):
             self.x += dx
             moved = True
         if dy and not self.blocked(world, self.x, self.y + dy, self.z):
             self.y += dy
             moved = True
+        if dx or dy:   # turn towards where it is trying to go, smoothly
+            target = math.atan2(dy, dx)
+            diff = (target - self.facing + math.pi) % (2 * math.pi) - math.pi
+            self.facing += diff * 0.25
+        step = math.hypot(self.x - x0, self.y - y0)
+        if step > 1e-4:
+            self.stride += step
+            self.walking = min(1.0, self.walking + 0.15)
         return moved
 
     def jump(self):
@@ -341,6 +353,7 @@ class Character:
 
     def physics(self, world, dt):
         self._world = world
+        self.walking *= 0.9   # moves keep it up; standing still lets the limbs settle
         self.in_water = self.water_at(world, 0.4)
         floor = self.floor(world)
         if self.z < floor:          # something appeared at our feet; stand on it

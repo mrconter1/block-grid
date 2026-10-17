@@ -721,6 +721,85 @@ def quads_to_buffers(corners, colors, normals, ao, materials):
     return verts.tobytes(), idx.astype(np.uint32).tobytes()
 
 
+# Character models: boxes in the character's own frame (u forward, v to its left, w up from the
+# feet), each with a colour ("main" = the character's colour) and an optional swing about a
+# horizontal axis through `pivot` (the height of a hip or shoulder) for the walking animation.
+SKIN, HAIR, JEANS, DARK, METAL, LENS = (222, 180, 142), (78, 52, 34), (52, 70, 140), (40, 40, 46), (150, 152, 160), (225, 230, 236)
+MODELS = {
+    "human": [
+        # (center u, v, w), (size u, v, w), colour, pivot w, swing direction
+        ((0, 0.12, 0.31), (0.24, 0.22, 0.62), JEANS, 0.62, 1),      # legs
+        ((0, -0.12, 0.31), (0.24, 0.22, 0.62), JEANS, 0.62, -1),
+        ((0, 0, 0.895), (0.28, 0.5, 0.55), "main", None, 0),        # shirt
+        ((0, 0.34, 0.9), (0.2, 0.18, 0.55), "main", 1.15, -1),      # arms (sleeves)
+        ((0, -0.34, 0.9), (0.2, 0.18, 0.55), "main", 1.15, 1),
+        ((0, 0.34, 0.66), (0.2, 0.18, 0.08), SKIN, 1.15, -1),       # hands
+        ((0, -0.34, 0.66), (0.2, 0.18, 0.08), SKIN, 1.15, 1),
+        ((0, 0, 1.38), (0.4, 0.4, 0.4), SKIN, None, 0),             # head
+        ((-0.02, 0, 1.56), (0.44, 0.44, 0.08), HAIR, None, 0),      # hair
+        ((-0.12, 0, 1.45), (0.2, 0.44, 0.2), HAIR, None, 0),
+        ((0.201, 0.09, 1.4), (0.01, 0.07, 0.06), DARK, None, 0),    # eyes
+        ((0.201, -0.09, 1.4), (0.01, 0.07, 0.06), DARK, None, 0),
+    ],
+    "robot": [
+        ((0, 0.13, 0.13), (0.16, 0.14, 0.26), DARK, 0.26, 1),       # legs
+        ((0, -0.13, 0.13), (0.16, 0.14, 0.26), DARK, 0.26, -1),
+        ((0, 0, 0.7), (0.56, 0.62, 0.9), "main", None, 0),          # body
+        ((0, 0, 1.17), (0.46, 0.52, 0.06), "main", None, 0),        # rounded top
+        ((0, 0, 0.98), (0.6, 0.66, 0.1), DARK, None, 0),            # goggle strap
+        ((0.29, 0, 0.98), (0.06, 0.32, 0.28), METAL, None, 0),      # goggle
+        ((0.315, 0, 0.98), (0.02, 0.22, 0.2), LENS, None, 0),       # lens
+        ((0.328, 0, 0.98), (0.01, 0.09, 0.09), DARK, None, 0),      # pupil
+        ((0.282, 0, 0.55), (0.02, 0.3, 0.04), DARK, None, 0),       # mouth
+        ((0, 0.36, 0.72), (0.1, 0.08, 0.38), METAL, 0.9, -1),       # arms
+        ((0, -0.36, 0.72), (0.1, 0.08, 0.38), METAL, 0.9, 1),
+        ((0, 0, 1.33), (0.04, 0.04, 0.26), METAL, None, 0),         # antenna
+        ((0, 0, 1.5), (0.09, 0.09, 0.09), (255, 120, 70), None, 0),
+    ],
+}
+
+
+def model_vertices(char, style, color, highlight=False):
+    """World-format vertices (6 per face) for a character drawn as its model, turned to face
+    char.facing, with limbs swinging by its stride."""
+    parts = MODELS[style]
+    f = char.facing
+    fwd = np.array([math.cos(f), math.sin(f)])          # world x, y (south)
+    left = np.array([math.sin(f), -math.cos(f)])
+    swing = math.sin(char.stride * 3.2) * 0.65 * char.walking
+    signs = np.array([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]])
+    quads = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
+    out = []
+    for (cu, cv, cw), (su, sv, sw), col, pivot, direction in parts:
+        rgb = color if col == "main" else col
+        if highlight:
+            rgb = tuple(int(c + (255 - c) * 0.45) for c in rgb)
+        c = list(np.array(rgb, dtype=np.float32) / 255.0)
+        local = np.array([cu, cv, cw]) + signs * (np.array([su, sv, sw]) / 2)
+        if pivot is not None and direction:
+            a = swing * direction
+            u, w = local[:, 0].copy(), local[:, 2] - pivot
+            local[:, 0] = u * math.cos(a) - w * math.sin(a)
+            local[:, 2] = pivot + u * math.sin(a) + w * math.cos(a)
+        wx = char.x + local[:, 0] * fwd[0] + local[:, 1] * left[0]
+        wy = char.y + local[:, 0] * fwd[1] + local[:, 1] * left[1]
+        wz = char.z + local[:, 2]
+        pts = np.stack([wx, -wy, wz], 1)                  # GL axes
+        centre = pts.mean(0)
+        for q in quads:
+            a_, b_, c_, d_ = (pts[i] for i in q)
+            n = np.cross(b_ - a_, d_ - a_)
+            n /= (np.linalg.norm(n) or 1)
+            if np.dot(n, (a_ + c_) / 2 - centre) < 0:
+                n = -n
+            for p_ in (a_, b_, c_, a_, c_, d_):
+                out.extend(p_)
+                out.extend(c)
+                out.extend(n)
+                out.extend((0.5, 0.5, 1.0, 0.0))
+    return out
+
+
 class Renderer3D:
     def __init__(self, world, size):
         self.world = world
@@ -1148,10 +1227,8 @@ class Renderer3D:
         light_mvp = self.light_mvp.T.astype(np.float32).tobytes()
 
         verts = []
-        for char, color, highlight in characters:
-            if highlight:  # lighter, as if lit up
-                color = tuple(int(c + (255 - c) * 0.45) for c in color)
-            verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
+        for char, color, highlight, *style in characters:
+            verts += model_vertices(char, style[0] if style else "human", color, highlight)
         for i, item in enumerate(drops):   # blocks on the ground: small cubes that bob
             bob = 0.08 + 0.05 * math.sin(self.time * 3.0 + i * 1.7)
             verts += self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, COLORS[item.kind])
@@ -1241,20 +1318,25 @@ class Renderer3D:
 
         if char_vbo:
             vbo = char_vbo
-            prog["grid"].value = 0.0
-            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)])
-            vao.render()
-            vao.release()
-            # silhouettes where a character is hidden behind terrain
+            # silhouettes where a character is hidden behind terrain: drawn before the characters,
+            # against the terrain's depth only and without writing depth, so a character's own
+            # parts never show through each other
             sil = ctx.vertex_array(self.flat_prog, [(vbo, POS_COLOR, "in_pos", "in_color")])
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
             ctx.depth_func = ">"
+            ctx.screen.depth_mask = False
             self.flat_prog["mvp"].write(mvp)
             self.flat_prog["alpha"].value = 0.35
             sil.render()
             ctx.depth_func = "<"
+            ctx.screen.depth_mask = True
             sil.release()
+            ctx.disable(moderngl.BLEND)
+            prog["grid"].value = 0.0
+            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)])
+            vao.render()
+            vao.release()
             vbo.release()
 
         # clouds: soft white blocks drifting overhead

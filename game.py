@@ -707,7 +707,7 @@ def main():
         inv_ui.draw(pygame.mouse.get_pos(), now)
 
         mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
-        view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover,
+        view.frame([(player, PLAYER_COLOR, False, "human"), (npc, NPC_COLOR, hovering, "robot")], show_grid, canvas, hover,
                    drops=drops.items, mining=mining)
         work = time.perf_counter() - now
         pygame.display.flip()
