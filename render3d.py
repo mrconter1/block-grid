@@ -18,8 +18,7 @@ import math
 import moderngl
 import numpy as np
 
-from world import (CHAR_HEIGHT, CHAR_SIZE, DIRT, GRASS, GRID_H, GRID_W, MAX_HEIGHT, SAND, STONE,
-                   TILE_COLORS, WATER)
+from world import BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, TILE_COLORS
 
 CHUNK = 32
 PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
@@ -28,7 +27,6 @@ DISTANCE_MIN, DISTANCE_MAX = 6.0, 120.0   # camera distance from the player, in 
 # 0..3 open sides at a corner; the shader turns colours into linear light (gamma 2.2),
 # so these become about 0.49 / 0.65 / 0.81 / 1.0 of the light
 AO_CURVE = np.array([0.72, 0.82, 0.91, 1.0], dtype=np.float32)
-CONTACT_AO = 0.76                                                  # where a wall meets the ground
 SUN = np.array([-0.42, 0.38, 0.72])                                # towards the sun, in GL axes
 SUN = SUN / np.linalg.norm(SUN)
 SHADOW_SIZE = 2048
@@ -228,16 +226,6 @@ def perspective(fov, aspect, near, far):
     return m
 
 
-def layer_types(top, depth):
-    """Vectorised world.layer_below: block type `depth` under a column's top."""
-    out = np.full(top.shape, STONE, dtype=np.int64)
-    out[depth == 0] = top[depth == 0]
-    shallow = (depth >= 1) & (depth <= 2)
-    out[shallow & np.isin(top, (GRASS, DIRT))] = DIRT
-    out[shallow & np.isin(top, (SAND, WATER))] = SAND
-    return out
-
-
 def jitter(x, y):
     return (((x * 73856093) ^ (y * 19349663)) % 17 - 8).astype(np.float32) / 255.0
 
@@ -247,6 +235,18 @@ def corner_ao(side1, side2, corner):
     level = 3 - (side1.astype(np.int64) + side2 + corner)
     level[side1 & side2] = 0
     return AO_CURVE[level]
+
+
+# the six faces of a voxel: outward normal in world axes (x east, y south, z up) and the
+# four corners of the unit cell, going round the face
+FACES = (
+    ((1, 0, 0), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))),
+    ((-1, 0, 0), ((0, 1, 0), (0, 0, 0), (0, 0, 1), (0, 1, 1))),
+    ((0, 1, 0), ((0, 1, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1))),
+    ((0, -1, 0), ((1, 0, 0), (0, 0, 0), (0, 0, 1), (1, 0, 1))),
+    ((0, 0, 1), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))),
+    ((0, 0, -1), ((0, 1, 0), (1, 1, 0), (1, 0, 0), (0, 0, 0))),
+)
 
 
 class Canvas:
@@ -343,8 +343,7 @@ class Renderer3D:
         self.pitch = math.radians(38)
         self.mvp = np.identity(4)
         self.chunks = {}
-        self.heights = np.array(world.height, dtype=np.int64)
-        self.version = world.version
+        world.dirty.clear()
         for cy in range(0, GRID_H, CHUNK):
             for cx in range(0, GRID_W, CHUNK):
                 self.build_chunk(cx, cy)
@@ -358,66 +357,55 @@ class Renderer3D:
     def build_chunk(self, cx, cy):
         w = self.world
         x1, y1 = min(cx + CHUNK, GRID_W), min(cy + CHUNK, GRID_H)
-        # heights with a one-column border (0 outside the world) so neighbours are plain slices
-        P = np.zeros((y1 - cy + 2, x1 - cx + 2), dtype=np.int64)
+        # the chunk's voxels with a one-cell border on every side: outside the world sideways
+        # and above it is air, below it is solid (so no bottom faces at the floor of the world)
+        V = np.zeros((y1 - cy + 2, x1 - cx + 2, MAX_HEIGHT + 2), dtype=np.uint8)
         gy0, gy1, gx0, gx1 = max(cy - 1, 0), min(y1 + 1, GRID_H), max(cx - 1, 0), min(x1 + 1, GRID_W)
-        P[gy0 - (cy - 1):gy1 - (cy - 1), gx0 - (cx - 1):gx1 - (cx - 1)] = self.heights[gy0:gy1, gx0:gx1]
-        H = P[1:-1, 1:-1]
-        N, S, W, E = P[:-2, 1:-1], P[2:, 1:-1], P[1:-1, :-2], P[1:-1, 2:]
-        NW, NE, SW, SE = P[:-2, :-2], P[:-2, 2:], P[2:, :-2], P[2:, 2:]
-        T = np.array([row[cx:x1] for row in w.top[cy:y1]], dtype=np.int64)
-        ys, xs = np.mgrid[cy:y1, cx:x1]
+        V[gy0 - (cy - 1):gy1 - (cy - 1), gx0 - (cx - 1):gx1 - (cx - 1), 1:-1] = w.voxels[gy0:gy1, gx0:gx1]
+        solid = BLOCKING[V]          # opaque for drawing: everything that is not air
+        solid[:, :, 0] = True
+        inner = solid[1:-1, 1:-1, 1:-1]
 
         corners_l, colors_l, normals_l, ao_l = [], [], [], []
-
-        # tops: corners NW, NE, SE, SW (world), AO from the columns around each corner
-        x, y, h = xs.ravel(), ys.ravel(), H.ravel()
-        X, Y, Z = x.astype(np.float32), -y.astype(np.float32), h.astype(np.float32)
-        corners_l.append(np.stack([np.stack([X, Y, Z], 1), np.stack([X + 1, Y, Z], 1),
-                                   np.stack([X + 1, Y - 1, Z], 1), np.stack([X, Y - 1, Z], 1)], 1))
-        colors_l.append(COLOR_TABLE[T.ravel()] + jitter(x, y)[:, None])
-        normals_l.append(np.broadcast_to(np.array([0, 0, 1], dtype=np.float32), (len(x), 3)))
-        hi = lambda a: (a > H).ravel()  # noqa: E731
-        ao_l.append(np.stack([corner_ao(hi(N), hi(W), hi(NW)), corner_ao(hi(N), hi(E), hi(NE)),
-                              corner_ao(hi(S), hi(E), hi(SE)), corner_ao(hi(S), hi(W), hi(SW))], 1))
-
-        # sides: one quad per exposed block, so each shows its own layer
-        sides = (
-            (E, (1, 0, 0), lambda X, Y, Z: [(X + 1, Y, Z), (X + 1, Y - 1, Z), (X + 1, Y - 1, Z + 1), (X + 1, Y, Z + 1)]),
-            (W, (-1, 0, 0), lambda X, Y, Z: [(X, Y - 1, Z), (X, Y, Z), (X, Y, Z + 1), (X, Y - 1, Z + 1)]),
-            (S, (0, -1, 0), lambda X, Y, Z: [(X, Y - 1, Z), (X + 1, Y - 1, Z), (X + 1, Y - 1, Z + 1), (X, Y - 1, Z + 1)]),
-            (N, (0, 1, 0), lambda X, Y, Z: [(X + 1, Y, Z), (X, Y, Z), (X, Y, Z + 1), (X + 1, Y, Z + 1)]),
-        )
-        for neighbour, normal, quad in sides:
-            counts = np.clip(H - neighbour, 0, None).ravel()
-            total = int(counts.sum())
-            if not total:
+        for normal, corners in FACES:
+            nx, ny, nz = normal
+            neighbour = solid[1 + ny:solid.shape[0] - 1 + ny, 1 + nx:solid.shape[1] - 1 + nx,
+                              1 + nz:solid.shape[2] - 1 + nz]
+            yy, xx, zz = np.nonzero(inner & ~neighbour)
+            if not len(yy):
                 continue
-            sx = np.repeat(xs.ravel(), counts)
-            sy = np.repeat(ys.ravel(), counts)
-            sh = np.repeat(H.ravel(), counts)
-            st = np.repeat(T.ravel(), counts)
-            base = np.repeat(neighbour.ravel(), counts)
-            starts = np.cumsum(counts) - counts
-            sz = base + (np.arange(total) - np.repeat(starts, counts))
-            kinds = layer_types(st, sh - 1 - sz)
-            if w.edited:
-                for i in np.nonzero([(int(a), int(b)) in w.edited for a, b in zip(sx, sy)])[0]:
-                    kinds[i] = w.block(int(sx[i]), int(sy[i]), int(sz[i]))
-            X, Y, Z = sx.astype(np.float32), -sy.astype(np.float32), sz.astype(np.float32)
-            corners_l.append(np.stack([np.stack(p, 1) for p in quad(X, Y, Z)], 1))
-            colors_l.append(COLOR_TABLE[kinds] + jitter(sx * 7 + sz, sy)[:, None])
-            normals_l.append(np.broadcast_to(np.array(normal, dtype=np.float32), (total, 3)))
-            # contact shadow: the bottom edge of the lowest exposed block meets the ground in front
-            bottom = np.where(sz == base, CONTACT_AO, 1.0).astype(np.float32)
-            ao_l.append(np.stack([bottom, bottom, np.ones(total, np.float32), np.ones(total, np.float32)], 1))
+            kinds = V[yy + 1, xx + 1, zz + 1]
+            wx, wy, wz = xx + cx, yy + cy, zz
+            # AO: for each corner, the cells next to it in the layer just outside the face
+            py, px, pz = yy + 1 + ny, xx + 1 + nx, zz + 1 + nz
+            quad_corners, quad_ao = [], []
+            for c in corners:
+                t = [2 * c[i] - 1 if normal[i] == 0 else 0 for i in range(3)]   # along the face
+                axes = [i for i in range(3) if normal[i] == 0]
+                a, b = axes
+                ua = [0, 0, 0]
+                ua[a] = t[a]
+                ub = [0, 0, 0]
+                ub[b] = t[b]
+                s1 = solid[py + ua[1], px + ua[0], pz + ua[2]]
+                s2 = solid[py + ub[1], px + ub[0], pz + ub[2]]
+                cc = solid[py + ua[1] + ub[1], px + ua[0] + ub[0], pz + ua[2] + ub[2]]
+                quad_ao.append(corner_ao(s1, s2, cc))
+                quad_corners.append(np.stack([(wx + c[0]).astype(np.float32), -(wy + c[1]).astype(np.float32),
+                                              (wz + c[2]).astype(np.float32)], 1))
+            corners_l.append(np.stack(quad_corners, 1))
+            ao_l.append(np.stack(quad_ao, 1))
+            colors_l.append(COLOR_TABLE[kinds] + jitter(wx * 7 + wz * 3, wy + wz * 5)[:, None])
+            normals_l.append(np.broadcast_to(np.array((nx, -ny, nz), dtype=np.float32), (len(yy), 3)))
 
-        verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
-                                      np.concatenate(normals_l), np.concatenate(ao_l))
         old = self.chunks.pop((cx, cy), None)
         if old:
             for res in old:
                 res.release()
+        if not corners_l:
+            return
+        verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
+                                      np.concatenate(normals_l), np.concatenate(ao_l))
         vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
         vao = self.ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")],
                                     ibo)
@@ -426,14 +414,11 @@ class Renderer3D:
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
-        if self.world.version == self.version:
+        if not self.world.dirty:
             return
-        self.version = self.world.version
-        new = np.array(self.world.height, dtype=np.int64)
-        changed = np.argwhere(new != self.heights)
-        self.heights = new
+        changed, self.world.dirty = self.world.dirty, set()
         dirty = set()
-        for y, x in changed:
+        for x, y in changed:
             # its own faces, its neighbours' side faces and the AO of every column around it
             for ny in (y - 1, y, y + 1):
                 for nx in (x - 1, x, x + 1):
@@ -506,37 +491,46 @@ class Renderer3D:
         d /= np.linalg.norm(d)
         return np.array([p0[0], -p0[1], p0[2]]), np.array([d[0], -d[1], d[2]])
 
-    def pick_column(self, mx, my):
-        """The column the mouse points at: walk the ray through the column grid (2D DDA)
-        and stop at the first column the ray is below the top of. Returns (x, y) or None."""
+    def pick_block(self, mx, my, max_dist=300.0):
+        """The block the mouse points at: walk the ray voxel by voxel (3D DDA) to the first
+        non-air block. Returns ((x, y, z), (nx, ny, nz)) with the normal of the face the ray
+        came in through, or None."""
         o, d = self.mouse_ray(mx, my)
         w = self.world
-        top = MAX_HEIGHT + 1
-        if d[2] < -1e-9:
-            t = max(0.0, (top - o[2]) / d[2])      # skip the empty air above the tallest column
-            t_end = (0 - o[2]) / d[2]
-        else:
-            t, t_end = 0.0, 600.0
-        if t_end <= t:
-            return None
-        px, py = o[0] + d[0] * t, o[1] + d[1] * t
-        cx, cy = math.floor(px), math.floor(py)
-        step_x, step_y = (1 if d[0] > 0 else -1), (1 if d[1] > 0 else -1)
-        next_x = ((cx + (step_x > 0)) - o[0]) / d[0] if d[0] else math.inf
-        next_y = ((cy + (step_y > 0)) - o[1]) / d[1] if d[1] else math.inf
-        dt_x, dt_y = (abs(1 / d[0]) if d[0] else math.inf), (abs(1 / d[1]) if d[1] else math.inf)
-        while t < t_end:
-            t_exit = min(next_x, next_y, t_end)
-            if w.inside(cx, cy):
-                h = w.height[cy][cx]
-                if min(o[2] + d[2] * t, o[2] + d[2] * t_exit) <= h:
-                    return cx, cy
-            t = t_exit
-            if next_x < next_y:
-                cx, next_x = cx + step_x, next_x + dt_x
+        # start where the ray comes down into the world's height range
+        t = 0.0
+        if o[2] > MAX_HEIGHT and d[2] < 0:
+            t = (MAX_HEIGHT - 1e-6 - o[2]) / d[2]
+        p = o + d * t
+        cell = [math.floor(p[0]), math.floor(p[1]), math.floor(p[2])]
+        step = [1 if d[i] > 0 else -1 for i in range(3)]
+        t_next, t_delta = [], []
+        for i in range(3):
+            if d[i]:
+                boundary = cell[i] + (1 if step[i] > 0 else 0)
+                t_next.append(t + (boundary - p[i]) / d[i])
+                t_delta.append(abs(1 / d[i]))
             else:
-                cy, next_y = cy + step_y, next_y + dt_y
+                t_next.append(math.inf)
+                t_delta.append(math.inf)
+        normal = (0, 0, 1)
+        while t < max_dist:
+            x, y, z = cell
+            if z < 0 or (z >= MAX_HEIGHT and d[2] > 0):
+                return None
+            if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z]:
+                return (x, y, z), normal
+            axis = min(range(3), key=lambda i: t_next[i])
+            t = t_next[axis]
+            t_next[axis] += t_delta[axis]
+            cell[axis] += step[axis]
+            normal = tuple(-step[axis] if i == axis else 0 for i in range(3))
         return None
+
+    def pick_column(self, mx, my):
+        """(x, y) of the column whose block the mouse points at, or None."""
+        hit = self.pick_block(mx, my)
+        return (hit[0][0], hit[0][1]) if hit else None
 
     def screen_box(self, char):
         """Screen rectangle (x0, y0, x1, y1) around a character's box."""
@@ -552,8 +546,8 @@ class Renderer3D:
         """(faces, edges) vertex lists for the top block of column (tx, ty), grown a hair so
         the tint sits on top of the real faces: 6 faces as triangles, 12 edges as lines."""
         e = 0.012
-        z1 = self.world.height[ty][tx] + e
-        z0 = max(0, self.world.height[ty][tx] - 1) - e
+        z1 = int(self.world.height[ty, tx]) + e
+        z0 = max(0, int(self.world.height[ty, tx]) - 1) - e
         x0, x1, y0, y1 = tx - e, tx + 1 + e, -(ty - e), -(ty + 1 + e)
         c = [v / 255 for v in color]
         p = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]  # 8 corners

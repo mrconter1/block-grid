@@ -201,7 +201,7 @@ def main():
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
     npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
     for c in (player, npc):
-        c.z = float(c.floor(world))
+        c.z = float(c.floor(world, z=MAX_HEIGHT))  # stand on the ground, searching from the sky down
     body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
     npc_moved_at, npc_last_pos = 0.0, (npc.x, npc.y, npc.z)  # for "you have not moved for N s"
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
@@ -460,6 +460,7 @@ def main():
                                   sum(t > 1.5 * refresh * 1000 for t in bench_times)))
                 bench_frames, bench_times, bench_work = 0, [], []
                 player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
+                player.z = float(player.floor(world, z=MAX_HEIGHT))
                 if len(bench_log) == len(bench_zooms):
                     running = False
                 else:

@@ -1,10 +1,13 @@
-"""The block world (a heightmap of block columns) and the characters in it."""
+"""The block world (a 3D grid of voxels) and the characters in it."""
 
+import math
 import random
+
+import numpy as np
 
 GRID_W = GRID_H = 250
 MAX_HEIGHT = 32
-SEA_LEVEL = 4      # water surface: water columns are this high
+SEA_LEVEL = 4      # water surface: water fills up to this height
 WALK_SPEED = 6.0   # blocks per second
 RUN_SPEED = 12.0
 CHAR_SIZE = 0.7    # footprint, in blocks
@@ -12,7 +15,7 @@ CHAR_HEIGHT = 1.6
 GRAVITY = 30.0     # blocks per second squared
 JUMP_SPEED = 8.7   # rises ~1.26 blocks: clears one block, never two
 
-GRASS, DIRT, SAND, WATER, STONE = range(5)
+AIR, GRASS, DIRT, SAND, WATER, STONE = range(6)
 TILE_NAMES = {GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone"}
 TILE_COLORS = {
     GRASS: (86, 156, 70),
@@ -21,6 +24,8 @@ TILE_COLORS = {
     WATER: (52, 104, 186),
     STONE: (118, 118, 124),
 }
+BLOCKING = np.zeros(8, dtype=bool)   # what characters cannot walk through
+BLOCKING[[GRASS, DIRT, SAND, WATER, STONE]] = True
 
 
 def value_noise(w, h, cell, rng):
@@ -48,101 +53,125 @@ def shade(color, x, y):
     return tuple(max(0, min(255, c + j)) for c in color)
 
 
-def layer_below(top, depth):
-    """What lies `depth` blocks under an untouched column's top block."""
-    if depth == 0:
-        return top
-    if top in (GRASS, DIRT) and depth <= 2:
-        return DIRT
-    if top in (SAND, WATER) and depth <= 2:
-        return SAND
-    return STONE
+def layer_types(top, depth):
+    """Block type `depth` blocks under a column's top block of type `top` (numpy arrays)."""
+    out = np.full(np.shape(top), STONE, dtype=np.uint8)
+    top = np.asarray(top)
+    out[depth == 0] = top[depth == 0]
+    shallow = (depth >= 1) & (depth <= 2)
+    out[shallow & np.isin(top, (GRASS, DIRT))] = DIRT
+    out[shallow & np.isin(top, (SAND, WATER))] = SAND
+    return out
 
 
 class World:
-    """height[y][x] blocks fill z = 0 .. height-1 of each column; top[y][x] is
-    the type of the highest one. Untouched columns derive their lower layers
-    from the top type; columns the player has edited are stored block by block."""
+    """voxels[y, x, z] holds the block type (AIR = 0) of every cell. height[y, x] is
+    one above the highest non-air block of a column and top[y, x] its type; both are
+    kept up to date for the map, the status and quick checks."""
 
-    def __init__(self, height, top):
-        self.height, self.top = height, top
-        self.edited = {}  # (x, y) -> [type at z=0, z=1, ...]
-        self.version = 0  # bumped on every change, so renderers know to rebuild
+    def __init__(self, voxels):
+        self.voxels = voxels
+        self.height = np.zeros((GRID_H, GRID_W), dtype=np.int64)
+        self.top = np.zeros((GRID_H, GRID_W), dtype=np.int64)
+        self.version = 0     # bumped on every change
+        self.dirty = set()   # columns changed since the renderer last looked
+        filled = voxels != AIR
+        highest = MAX_HEIGHT - 1 - np.argmax(filled[:, :, ::-1], axis=2)
+        any_filled = filled.any(axis=2)
+        self.height = np.where(any_filled, highest + 1, 0).astype(np.int64)
+        self.top = np.where(any_filled, np.take_along_axis(voxels, highest[:, :, None], 2)[:, :, 0], AIR)
+        self.top = self.top.astype(np.int64)
 
     def inside(self, x, y):
         return 0 <= x < GRID_W and 0 <= y < GRID_H
 
     def block(self, x, y, z):
         """Type of the block at integer (x, y, z), or None for air / outside."""
-        if not self.inside(x, y) or z < 0 or z >= self.height[y][x]:
+        if not self.inside(x, y) or not 0 <= z < MAX_HEIGHT:
             return None
-        col = self.edited.get((x, y))
-        if col is not None:
-            return col[z]
-        return layer_below(self.top[y][x], self.height[y][x] - 1 - z)
+        kind = int(self.voxels[y, x, z])
+        return kind or None
 
-    def column(self, x, y):
-        col = self.edited.get((x, y))
-        if col is None:
-            col = [self.block(x, y, z) for z in range(self.height[y][x])]
-            self.edited[(x, y)] = col
-        return col
+    def blocking(self, x, y, z):
+        """Does the cell stop a character? Outside the world sideways does; below the
+        world counts as solid ground, above it as air."""
+        if not self.inside(x, y):
+            return True
+        if z < 0:
+            return True
+        if z >= MAX_HEIGHT:
+            return False
+        return bool(BLOCKING[self.voxels[y, x, z]])
 
-    def remove_top(self, x, y):
-        col = self.column(x, y)
-        kind = col.pop()
-        self.height[y][x] = len(col)
-        self.top[y][x] = col[-1] if col else STONE
+    def set_block(self, x, y, z, kind):
+        self.voxels[y, x, z] = kind or AIR
+        self._column_changed(x, y)
         self.version += 1
+        self.dirty.add((x, y))
+
+    def _column_changed(self, x, y):
+        filled = np.nonzero(self.voxels[y, x])[0]
+        if len(filled):
+            self.height[y, x] = filled[-1] + 1
+            self.top[y, x] = self.voxels[y, x, filled[-1]]
+        else:
+            self.height[y, x], self.top[y, x] = 0, AIR
+
+    # the column-top helpers the click logic still uses
+    def remove_top(self, x, y):
+        z = int(self.height[y, x]) - 1
+        kind = self.block(x, y, z)
+        self.set_block(x, y, z, AIR)
         return kind
 
     def place_top(self, x, y, kind):
-        col = self.column(x, y)
-        col.append(kind)
-        self.height[y][x] = len(col)
-        self.top[y][x] = kind
-        self.version += 1
+        self.set_block(x, y, int(self.height[y, x]), kind)
 
     def walkable(self, x, y):
-        return self.inside(x, y) and self.top[y][x] != WATER
+        return self.inside(x, y) and self.top[y, x] != WATER
 
 
 def generate_world(seed=None):
     rng = random.Random(seed)
     coarse = value_noise(GRID_W, GRID_H, 32, rng)
     fine = value_noise(GRID_W, GRID_H, 8, rng)
-    height = [[0] * GRID_W for _ in range(GRID_H)]
-    top = [[GRASS] * GRID_W for _ in range(GRID_H)]
+    height = np.zeros((GRID_H, GRID_W), dtype=np.int64)
+    top = np.full((GRID_H, GRID_W), GRASS, dtype=np.uint8)
     for y in range(GRID_H):
         for x in range(GRID_W):
             n = coarse[y][x] * 0.75 + fine[y][x] * 0.25
             if n < 0.30:
-                height[y][x], top[y][x] = SEA_LEVEL, WATER
+                height[y, x], top[y, x] = SEA_LEVEL, WATER
                 continue
             # gentle rolling land, then much steeper mountains (cliffs that need a path)
             h = SEA_LEVEL + 1 + (n - 0.30) * 14
             if n > 0.62:
                 h += (n - 0.62) * 70
-            height[y][x] = min(MAX_HEIGHT - 4, int(h))
+            height[y, x] = min(MAX_HEIGHT - 4, int(h))
             if n < 0.34:
-                top[y][x] = SAND
+                top[y, x] = SAND
             elif n > 0.70:
-                top[y][x] = STONE
+                top[y, x] = STONE
             elif n > 0.62:
-                top[y][x] = DIRT
+                top[y, x] = DIRT
             else:
-                top[y][x] = GRASS
+                top[y, x] = GRASS
     # a flat, grassy spawn area in the centre
     cx, cy = GRID_W // 2, GRID_H // 2
-    spawn_h = max(SEA_LEVEL + 1, height[cy][cx])
-    for y in range(cy - 5, cy + 6):
-        for x in range(cx - 5, cx + 6):
-            height[y][x], top[y][x] = spawn_h, GRASS
-    return World(height, top)
+    spawn_h = max(SEA_LEVEL + 1, height[cy, cx])
+    height[cy - 5:cy + 6, cx - 5:cx + 6] = spawn_h
+    top[cy - 5:cy + 6, cx - 5:cx + 6] = GRASS
+    # fill the voxels column by column: top block, then the layers under it
+    voxels = np.zeros((GRID_H, GRID_W, MAX_HEIGHT), dtype=np.uint8)
+    for z in range(MAX_HEIGHT):
+        depth = height - 1 - z
+        layer = layer_types(top, depth)
+        voxels[:, :, z] = np.where(depth >= 0, layer, AIR)
+    return World(voxels)
 
 
 class Character:
-    """A box CHAR_SIZE wide standing with its feet at height z."""
+    """A box CHAR_SIZE wide and CHAR_HEIGHT tall, standing with its feet at height z."""
 
     def __init__(self, x, y, z=0.0):
         self.x, self.y, self.z = x, y, z
@@ -153,20 +182,29 @@ class Character:
         half = CHAR_SIZE / 2
         for cx in (x - half, x + half - 1e-6):
             for cy in (y - half, y + half - 1e-6):
-                yield int(cx), int(cy)
-
-    def floor(self, world, x=None, y=None):
-        """Highest column under the footprint (where the feet would rest)."""
-        x = self.x if x is None else x
-        y = self.y if y is None else y
-        return max(world.height[ty][tx] for tx, ty in self.footprint(x, y) if world.inside(tx, ty))
+                yield math.floor(cx), math.floor(cy)
 
     def blocked(self, world, x, y, z):
-        """Would the box with feet at z overlap a block or water at (x, y)?"""
-        for tx, ty in self.footprint(x, y):
-            if not world.walkable(tx, ty) or world.height[ty][tx] > z + 1e-6:
-                return True
+        """Would the box with its feet at z overlap anything that blocks at (x, y)?"""
+        z0, z1 = math.floor(z + 1e-6), math.floor(z + CHAR_HEIGHT - 1e-6)
+        for tx, ty in set(self.footprint(x, y)):
+            for tz in range(z0, z1 + 1):
+                if world.blocking(tx, ty, tz):
+                    return True
         return False
+
+    def floor(self, world, x=None, y=None, z=None):
+        """Height of the highest blocking surface under the feet (where they would rest)."""
+        x = self.x if x is None else x
+        y = self.y if y is None else y
+        z = self.z if z is None else z
+        best = 0
+        for tx, ty in set(self.footprint(x, y)):
+            tz = min(math.floor(z + 1e-6), MAX_HEIGHT) - 1 if z < MAX_HEIGHT else MAX_HEIGHT - 1
+            while tz >= 0 and not world.blocking(tx, ty, tz):
+                tz -= 1
+            best = max(best, tz + 1)
+        return best
 
     def move(self, world, dx, dy):
         """Horizontal move, each axis separately so characters slide along walls.
@@ -188,11 +226,15 @@ class Character:
 
     def physics(self, world, dt):
         floor = self.floor(world)
-        if self.z < floor:          # something was placed under us; stand on it
+        if self.z < floor:          # something appeared at our feet; stand on it
             self.z, self.vz = float(floor), 0.0
         if self.z > floor or self.vz > 0:
             self.vz -= GRAVITY * dt
-            self.z += self.vz * dt
+            new_z = self.z + self.vz * dt
+            if self.vz > 0 and self.blocked(world, self.x, self.y, new_z):
+                self.vz = 0.0       # bumped the head
+            else:
+                self.z = new_z
             if self.z <= floor:
                 self.z, self.vz = float(floor), 0.0
         self.on_ground = self.z <= floor and self.vz <= 0
