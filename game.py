@@ -9,7 +9,8 @@ Controls:
     Mouse wheel         zoom
     Right mouse drag    rotate the camera
     Hover a block       see what it is
-    Click stone         pick it up; click elsewhere to place it
+    Left click stone    pick it up
+    Right click         place stone against the face you point at
     T / Enter           open the chat (Enter send, Esc cancel)
     Click Claude        open the chat
     G                   toggle grid lines
@@ -29,7 +30,7 @@ from body import Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from llm import DEFAULT_MODEL, load_env
-from world import (CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
+from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
@@ -239,41 +240,47 @@ def main():
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
-    rotating, rotate_from = False, (0, 0)  # right mouse button held, and where the cursor was
+    # right mouse button: a drag rotates the camera, a click (barely moving) places a block
+    rotating, rotate_from, rotate_drag = False, (0, 0), 0
 
-    def block_action(tx, ty):
-        """What a click on column (tx, ty) would do: ("pick" | "place" | None, reason)."""
-        if not world.inside(tx, ty):
-            return None, ""
-        top_z = world.height[ty][tx]
-        dist = ((tx + 0.5 - player.x) ** 2 + (ty + 0.5 - player.y) ** 2
-                + (top_z - player.z - 1) ** 2) ** 0.5
-        if dist > REACH:
-            return None, "too far"
-        kind = world.top[ty][tx]
-        if kind == STONE and top_z > 1:
-            return "pick", "click: pick up"
-        if kind == WATER or not stones or top_z >= MAX_HEIGHT:
-            return None, ""
-        reach = 0.5 + CHAR_SIZE / 2
-        if any(abs(c.x - tx - 0.5) < reach and abs(c.y - ty - 0.5) < reach and c.z < top_z + 1 + CHAR_HEIGHT
-               for c in (player, npc)):
-            return None, "someone is standing there"
-        return "place", f"click: place stone ({stones} left)"
+    def within_reach(x, y, z):
+        """Is the centre of cell (x, y, z) within reach of the player's eyes?"""
+        ex, ey, ez = player.x, player.y, player.z + 1.4
+        return ((x + 0.5 - ex) ** 2 + (y + 0.5 - ey) ** 2 + (z + 0.5 - ez) ** 2) ** 0.5 <= REACH
 
-    def click_block(tx, ty):
+    def cell_free(x, y, z):
+        """Can a block go into cell (x, y, z)? Air or water, inside the world, nobody in it."""
+        if not world.inside(x, y) or not 0 <= z < MAX_HEIGHT or world.voxels[y, x, z] not in (AIR, WATER):
+            return False
+        half = CHAR_SIZE / 2
+        return not any(c.x + half > x and c.x - half < x + 1 and c.y + half > y and c.y - half < y + 1
+                       and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in (player, npc))
+
+    def block_actions(hit):
+        """What the mouse buttons would do to the pointed-at block face:
+        (pick: bool, place_cell: (x, y, z) | None, hint)."""
+        (x, y, z), (nx, ny, nz) = hit
+        if not within_reach(x, y, z):
+            return False, None, "too far"
+        pick = world.voxels[y, x, z] == STONE
+        cell = (x + nx, y + ny, z + nz)
+        place = cell if stones and cell_free(*cell) else None
+        hints = (["left click: pick up"] if pick else []) + \
+                ([f"right click: place stone ({stones} left)"] if place else [])
+        return pick, place, "   ".join(hints)
+
+    def use_block(hit, button):
         nonlocal stones
-        action, _ = block_action(tx, ty)
-        if action == "pick":
-            world.remove_top(tx, ty)
+        pick, place, _ = block_actions(hit)
+        if button == 1 and pick:
+            (x, y, z), _n = hit
+            world.set_block(x, y, z, AIR)
             stones += 1
-        elif action == "place":
-            world.place_top(tx, ty, STONE)
+            log.info("picked up stone at (%d, %d, %d), carrying %d", x, y, z, stones)
+        elif button == 3 and place:
+            world.set_block(*place, STONE)
             stones -= 1
-        else:
-            return
-        log.info("%s stone at (%d, %d), column now %d high, carrying %d",
-                 "picked up" if action == "pick" else "placed", tx, ty, world.height[ty][tx], stones)
+            log.info("placed stone at %s, carrying %d", place, stones)
 
     def mouse_on(char, mx, my):
         box = view.screen_box(char)
@@ -335,25 +342,30 @@ def main():
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
                 # hold the right button and drag to orbit the camera: the cursor hides and the
                 # mouse reports raw movement, so it never stops at the screen edge
-                rotating, rotate_from = True, event.pos
+                rotating, rotate_from, rotate_drag = True, event.pos, 0
                 pygame.mouse.set_relative_mode(True)
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 3 and rotating:
                 rotating = False
                 pygame.mouse.set_relative_mode(False)
                 pygame.mouse.set_pos(rotate_from)  # the cursor comes back where it was
+                if rotate_drag < 6:  # hardly moved: that was a click, not a drag
+                    hit = view.pick_block(*rotate_from)
+                    if hit:
+                        use_block(hit, 3)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
                 if mouse_on(npc, mx, my):
                     chat.open()
                 else:
-                    target = view.pick_column(mx, my)
-                    if target:
-                        click_block(*target)
+                    hit = view.pick_block(mx, my)
+                    if hit:
+                        use_block(hit, 1)
             elif event.type == pygame.MOUSEWHEEL:
                 view.zoom(event.y)
             elif event.type == pygame.MOUSEMOTION:
                 if rotating:
+                    rotate_drag += abs(event.rel[0]) + abs(event.rel[1])
                     view.orbit(event.rel[0] * 0.006, event.rel[1] * 0.005)
                 else:
                     mouse_moved_at, mouse_inside = now, True
@@ -424,15 +436,15 @@ def main():
         hover_alpha = 0.0 if not mouse_inside or hovering or rotating else \
             max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
         if hover_alpha > 0:
-            target = view.pick_column(mx, my)
-            if target:
-                htx, hty = target
-                action, hint = block_action(htx, hty)
-                color = (120, 255, 140) if action else (150, 150, 150) if hint == "too far" else (255, 255, 255)
-                hover = (htx, hty, color, hover_alpha)
-                labels.draw_tooltip(f"{TILE_NAMES[world.top[hty][htx]]}  ({htx}, {hty})  height "
-                                    f"{world.height[hty][htx]}" + (f"   {hint}" if hint else ""),
-                                    mx + 16, my + 18, hover_alpha)
+            hit = view.pick_block(mx, my)
+            if hit:
+                (hx, hy, hz), normal = hit
+                pick, place, hint = block_actions(hit)
+                color = (120, 255, 140) if pick or place else (150, 150, 150) if hint == "too far" \
+                    else (255, 255, 255)
+                hover = (hx, hy, hz, normal, color, hover_alpha)
+                labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
+                                    + (f"   {hint}" if hint else ""), mx + 16, my + 18, hover_alpha)
         head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
         feet = view.to_screen(npc.x, npc.y, npc.z)
         if head and feet:  # nothing for a character behind the camera

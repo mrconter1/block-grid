@@ -606,28 +606,24 @@ class Renderer3D:
 
     # --- drawing ---------------------------------------------------------------------
 
-    def hover_block(self, tx, ty, color):
-        """(faces, edges) vertex lists for the top block of column (tx, ty), grown a hair so
-        the tint sits on top of the real faces: 6 faces as triangles, 12 edges as lines."""
+    def hover_face(self, x, y, z, normal, color):
+        """(face, edges) vertex lists for one face of block (x, y, z), lifted a hair off it
+        along its normal: the face as two triangles and its outline as four lines."""
+        corners = dict(FACES)[tuple(normal)]
         e = 0.012
-        z1 = int(self.world.height[ty, tx]) + e
-        z0 = max(0, int(self.world.height[ty, tx]) - 1) - e
-        x0, x1, y0, y1 = tx - e, tx + 1 + e, -(ty - e), -(ty + 1 + e)
         c = [v / 255 for v in color]
-        p = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]  # 8 corners
-        quads = [(4, 5, 7, 6), (0, 2, 3, 1), (1, 3, 7, 5), (0, 4, 6, 2), (2, 6, 7, 3), (0, 1, 5, 4)]
-        faces = []
-        for a, b, cc, d in quads:
-            for i in (a, b, cc, a, cc, d):
-                faces.extend(p[i])
-                faces.extend(c)
+        nx, ny, nz = normal
+        pts = [(x + cx + nx * e, -(y + cy + ny * e), z + cz + nz * e) for cx, cy, cz in corners]
+        face = []
+        for i in (0, 1, 2, 0, 2, 3):
+            face.extend(pts[i])
+            face.extend(c)
         edges = []
-        for a, b in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7),
-                     (0, 4), (1, 5), (2, 6), (3, 7)):
-            for i in (a, b):
-                edges.extend(p[i])
+        for i in range(4):
+            for j in (i, (i + 1) % 4):
+                edges.extend(pts[j])
                 edges.extend(c)
-        return faces, edges
+        return face, edges
 
     def box(self, x, y, z, w, h, color):
         """World-format vertices (6 per face, no index) for a character box centred on
@@ -653,8 +649,8 @@ class Renderer3D:
         return out
 
     def frame(self, characters, show_grid, canvas, hover=None):
-        """characters: [(character, (r, g, b), highlight)]; hover: (tx, ty, color, alpha) or
-        None. Draws world, characters, the hover outline and the UI."""
+        """characters: [(character, (r, g, b), highlight)]; hover: (x, y, z, normal, color, alpha)
+        of the block face under the mouse, or None. Draws world, characters, hover and UI."""
         self.sync_world()
         ctx = self.ctx
         mvp = self.mvp.T.astype(np.float32).tobytes()  # column-major for GL
@@ -741,9 +737,9 @@ class Renderer3D:
         ctx.screen.depth_mask = True
 
         if hover:
-            # the whole hovered block lights up: a tint over its visible faces, plus its edges
-            tx, ty, color, alpha = hover
-            faces, edges = self.hover_block(tx, ty, color)
+            # the face under the mouse lights up: a tint over it, plus its outline
+            hx, hy, hz, normal, color, alpha = hover
+            faces, edges = self.hover_face(hx, hy, hz, normal, color)
             ctx.enable(moderngl.DEPTH_TEST)
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA

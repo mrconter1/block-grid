@@ -22,7 +22,8 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | Mouse wheel | camera distance (zoom) |
 | Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
 | Hover a block | its type, coordinates and height |
-| Click stone | pick up its top block; click another column to place it |
+| Left click stone | pick it up |
+| Right click | place stone against the face you point at (a right drag rotates instead) |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
 | G | block edges (off by default) |
