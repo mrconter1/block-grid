@@ -13,6 +13,7 @@ Controls:
     T / Enter           open the chat (Enter send, Esc cancel)
     Click Claude        open the chat
     G                   toggle grid lines
+    F3                  debug stats and controls
     Esc                 quit
 """
 
@@ -166,23 +167,24 @@ def main():
 
     import pygame
     from render3d import Canvas, Renderer3D
+    # borderless fullscreen over the whole middle monitor: no display mode switch, and
+    # it behaves with three monitors
+    pygame.init()
     if rect:
         x, y, w, h = rect
-        os.environ["SDL_VIDEO_WINDOW_POS"] = f"{x + 40},{y + 40}"
-        start_size = (max(640, w - 80), max(480, h - 120))
+        os.environ["SDL_VIDEO_WINDOW_POS"] = f"{x},{y}"
+        start_size = (w, h)
     else:
-        start_size = (1280, 800)
-    pygame.init()
+        start_size = pygame.display.get_desktop_sizes()[0]
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
     pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
-    pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.RESIZABLE, vsync=1)
+    pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, vsync=1)
     pygame.display.set_caption("Block Grid")
     if sys.platform == "win32":
         hwnd = pygame.display.get_wm_info().get("window")
         if hwnd:
-            ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
             ctypes.windll.user32.SetForegroundWindow(hwnd)
     pygame.event.pump()
     size = pygame.display.get_window_size()
@@ -233,6 +235,7 @@ def main():
                 brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
 
     show_grid = False  # G turns block edges on
+    show_debug = False  # F3: position, fps and the controls
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
@@ -322,6 +325,8 @@ def main():
                     running = False
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
+                elif event.key == pygame.K_F3:
+                    show_debug = not show_debug
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
@@ -429,8 +434,9 @@ def main():
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
         fps = 1 / refresh if refresh else 0
-        hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
-                 f"   stone x{stones}", now)
+        if show_debug:
+            hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
+                     f"   stone x{stones}", now)
         chat.draw()
 
         view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover)

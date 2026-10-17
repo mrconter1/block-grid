@@ -2,7 +2,7 @@
 
 An isometric block world (250x250 columns: grass, dirt, sand, water, stone mountains) with a player you walk around, and Claude living in it. Claude is an LLM on OpenRouter that controls its body by writing small Python programs from a handful of primitives, and talks to you in a Minecraft-style proximity chat.
 
-Opens maximized on the middle monitor (monitors ordered left to right).
+Opens borderless fullscreen on the middle monitor (monitors ordered left to right). Esc quits.
 
 ## Run
 
@@ -26,6 +26,7 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
 | G | block edges (off by default) |
+| F3 | debug stats (position, fps) and the controls |
 | Esc | quit |
 
 ## Claude
