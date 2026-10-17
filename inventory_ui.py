@@ -2,10 +2,11 @@
 
 from items import HOTBAR, SLOTS, STACK
 from world import TILE_COLORS, TILE_NAMES
+from ui import S, font
 
-SLOT = 56
-GAP = 4
-ICON = 34
+SLOT = S(56)
+GAP = S(4)
+ICON = S(34)
 
 
 def block_icon(pygame, kind, size=ICON):
@@ -28,8 +29,8 @@ def block_icon(pygame, kind, size=ICON):
 class InventoryUI:
     def __init__(self, pygame, canvas, inventory):
         self.pg, self.canvas, self.inv = pygame, canvas, inventory
-        self.font = pygame.font.SysFont("segoeui", 15, bold=True)
-        self.name_font = pygame.font.SysFont("segoeui", 14)
+        self.font = font(pygame, "segoeui", 15, bold=True)
+        self.name_font = font(pygame, "segoeui", 14)
         self.icons = {kind: block_icon(pygame, kind) for kind in TILE_COLORS}
         self.open = False
         self.held = None            # a stack picked up with the mouse while the panel is open
@@ -40,22 +41,22 @@ class InventoryUI:
     def hotbar_rects(self):
         sw, sh = self.canvas.get_viewport().size
         width = HOTBAR * SLOT + (HOTBAR - 1) * GAP
-        x0, y0 = (sw - width) // 2, sh - SLOT - 18
+        x0, y0 = (sw - width) // 2, sh - SLOT - S(18)
         return {i: self.pg.Rect(x0 + i * (SLOT + GAP), y0, SLOT, SLOT) for i in range(HOTBAR)}
 
     def panel_rects(self):
         sw, sh = self.canvas.get_viewport().size
         width = HOTBAR * SLOT + (HOTBAR - 1) * GAP
         rows = (SLOTS - HOTBAR) // HOTBAR
-        height = (rows + 1) * SLOT + rows * GAP + 18
+        height = (rows + 1) * SLOT + rows * GAP + S(18)
         x0, y0 = (sw - width) // 2, (sh - height) // 2
         rects = {}
         for i in range(HOTBAR, SLOTS):
             row, col = divmod(i - HOTBAR, HOTBAR)
             rects[i] = self.pg.Rect(x0 + col * (SLOT + GAP), y0 + row * (SLOT + GAP), SLOT, SLOT)
         for i in range(HOTBAR):
-            rects[i] = self.pg.Rect(x0 + i * (SLOT + GAP), y0 + rows * (SLOT + GAP) + 18, SLOT, SLOT)
-        return rects, self.pg.Rect(x0 - 16, y0 - 40, width + 32, height + 56)
+            rects[i] = self.pg.Rect(x0 + i * (SLOT + GAP), y0 + rows * (SLOT + GAP) + S(18), SLOT, SLOT)
+        return rects, self.pg.Rect(x0 - S(16), y0 - S(40), width + S(32), height + S(56))
 
     # --- input ------------------------------------------------------------------
 
@@ -102,26 +103,26 @@ class InventoryUI:
 
     def draw_slot(self, surf, rect, slot, selected=False):
         pg = self.pg
-        pg.draw.rect(surf, (20, 22, 28, 235), rect, border_radius=6)
+        pg.draw.rect(surf, (20, 22, 28, 235), rect, border_radius=S(6))
         pg.draw.rect(surf, (255, 255, 255, 235) if selected else (90, 95, 110, 220), rect,
-                     width=3 if selected else 1, border_radius=6)
+                     width=S(3) if selected else S(1), border_radius=S(6))
         if slot:
             kind, count = slot
             icon = self.icons[kind]
             surf.blit(icon, (rect.centerx - ICON // 2, rect.centery - ICON // 2 - 2))
             if count > 1:
                 text = self.font.render(str(count), True, (255, 255, 255))
-                surf.blit(self.font.render(str(count), True, (0, 0, 0)), (rect.right - text.get_width() - 4, rect.bottom - text.get_height() - 1))
-                surf.blit(text, (rect.right - text.get_width() - 5, rect.bottom - text.get_height() - 2))
+                surf.blit(self.font.render(str(count), True, (0, 0, 0)), (rect.right - text.get_width() - S(4), rect.bottom - text.get_height() - S(1)))
+                surf.blit(text, (rect.right - text.get_width() - S(5), rect.bottom - text.get_height() - S(2)))
 
     def draw(self, mouse_pos):
         pg, surf = self.pg, self.canvas.surface
         if self.open:
             rects, panel = self.panel_rects()
             surf.fill((0, 0, 0, 120))
-            pg.draw.rect(surf, (28, 30, 38, 250), panel, border_radius=10)
+            pg.draw.rect(surf, (28, 30, 38, 250), panel, border_radius=S(10))
             title = self.font.render("Inventory", True, (230, 230, 235))
-            surf.blit(title, (panel.x + 16, panel.y + 12))
+            surf.blit(title, (panel.x + S(16), panel.y + S(12)))
             for i, rect in rects.items():
                 self.draw_slot(surf, rect, self.inv.slots[i], selected=(i == self.inv.selected))
             self.slot_rects = rects
@@ -129,12 +130,12 @@ class InventoryUI:
             if hover is not None and self.inv.slots[hover] and not self.held:
                 kind = self.inv.slots[hover][0]
                 tip = self.name_font.render(TILE_NAMES[kind], True, (255, 255, 255))
-                surf.blit(tip, (mouse_pos[0] + 14, mouse_pos[1] + 10))
+                surf.blit(tip, (mouse_pos[0] + S(14), mouse_pos[1] + S(10)))
             if self.held:
                 surf.blit(self.icons[self.held[0]], (mouse_pos[0] - ICON // 2, mouse_pos[1] - ICON // 2))
                 if self.held[1] > 1:
                     surf.blit(self.font.render(str(self.held[1]), True, (255, 255, 255)),
-                              (mouse_pos[0] + 8, mouse_pos[1] + 6))
+                              (mouse_pos[0] + S(8), mouse_pos[1] + S(6)))
         else:
             rects = self.hotbar_rects()
             for i, rect in rects.items():
@@ -144,4 +145,4 @@ class InventoryUI:
             if kind is not None:
                 name = self.name_font.render(TILE_NAMES[kind], True, (240, 240, 240))
                 first = rects[0]
-                surf.blit(name, ((surf.get_width() - name.get_width()) // 2, first.y - name.get_height() - 4))
+                surf.blit(name, ((surf.get_width() - name.get_width()) // 2, first.y - name.get_height() - S(4)))

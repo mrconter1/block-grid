@@ -29,13 +29,13 @@ import time
 
 import gamelog
 import persona
-from body import Body
+from body import VIEW_RADIUS, Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from inventory_ui import InventoryUI
-from body import VIEW_RADIUS
 from items import BREAK_TIME, HOTBAR, Breaker, Drops, Inventory, breakable
 from llm import DEFAULT_MODEL, load_env
+from ui import S, font
 from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
 
@@ -91,41 +91,41 @@ class Labels:
 
     def __init__(self, pygame, canvas):
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
-        self.status_font = pygame.font.SysFont("segoeui", 13)
+        self.status_font = font(pygame, "segoeui", 13)
         self.status_tex, self.status_key = None, None
         self.tooltips = {}
-        label_font = pygame.font.SysFont("segoeui", 15, bold=True)
+        label_font = font(pygame, "segoeui", 15, bold=True)
         self.labels = {}
         for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to talk"):
             surf = label_font.render(text, True, (255, 255, 255))
-            box = pygame.Surface((surf.get_width() + 12, surf.get_height() + 2), pygame.SRCALPHA)
+            box = pygame.Surface((surf.get_width() + S(12), surf.get_height() + S(2)), pygame.SRCALPHA)
             box.fill((0, 0, 0, 150))
-            box.blit(surf, (6, 1))
+            box.blit(surf, (S(6), S(1)))
             self.labels[text] = self.Texture.from_surface(canvas, box)
 
     def draw_label(self, text, cx, bottom):
         tex = self.labels[text]
-        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - 4, tex.width, tex.height))
-        return bottom - tex.height - 4
+        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - S(4), tex.width, tex.height))
+        return bottom - tex.height - S(4)
 
     def draw_status(self, text, cx, top):
         """Small caption with its top edge at `top`, saying what a character is doing."""
         if self.status_key != text:
             surf = self.status_font.render(text[:60], True, (255, 255, 255))
-            box = self.pygame.Surface((surf.get_width() + 10, surf.get_height()), self.pygame.SRCALPHA)
+            box = self.pygame.Surface((surf.get_width() + S(10), surf.get_height()), self.pygame.SRCALPHA)
             box.fill((0, 0, 0, 130))
-            box.blit(surf, (5, 0))
+            box.blit(surf, (S(5), 0))
             self.status_tex, self.status_key = self.Texture.from_surface(self.canvas, box), text
         tex = self.status_tex
-        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
+        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + S(4), tex.width, tex.height))
 
     def draw_tooltip(self, text, x, y, alpha):
         tex = self.tooltips.get(text)
         if tex is None:
             surf = self.status_font.render(text, True, (255, 255, 255))
-            box = self.pygame.Surface((surf.get_width() + 12, surf.get_height() + 6), self.pygame.SRCALPHA)
+            box = self.pygame.Surface((surf.get_width() + S(12), surf.get_height() + S(6)), self.pygame.SRCALPHA)
             box.fill((0, 0, 0, 190))
-            box.blit(surf, (6, 3))
+            box.blit(surf, (S(6), S(3)))
             if len(self.tooltips) > 200:
                 self.tooltips.clear()
             tex = self.tooltips[text] = self.Texture.from_surface(self.canvas, box)
@@ -140,7 +140,7 @@ class Hud:
 
     def __init__(self, pygame, canvas):
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
-        self.font = pygame.font.SysFont("consolas", 18)
+        self.font = font(pygame, "consolas", 18)
         self.help = self.Texture.from_surface(canvas, self.font.render(
             "WASD walk  Space jump  hold left break  right click place  1-9 slot  E inventory  right-drag rotate  T chat",
             True, (200, 200, 200)))
@@ -151,9 +151,9 @@ class Hud:
             self.tex = self.Texture.from_surface(self.canvas, self.font.render(text, True, (245, 245, 245)))
             self.text, self.updated = text, now
         pg = self.pygame
-        self.tex.draw(None, pg.Rect(12, 10, self.tex.width, self.tex.height))
+        self.tex.draw(None, pg.Rect(S(12), S(10), self.tex.width, self.tex.height))
         sh = self.canvas.get_viewport().height
-        self.help.draw(None, pg.Rect(12, sh - 30, self.help.width, self.help.height))
+        self.help.draw(None, pg.Rect(S(12), S(10) + self.tex.height + S(4), self.help.width, self.help.height))
 
 
 # --- main loop ----------------------------------------------------------------
@@ -542,18 +542,18 @@ def main():
                     else (255, 255, 255)
                 hover = (hx, hy, hz, normal, color, hover_alpha)
                 labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
-                                    + (f"   {hint}" if hint else ""), mx + 16, my + 18, hover_alpha)
+                                    + (f"   {hint}" if hint else ""), mx + S(16), my + S(18), hover_alpha)
         head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
         feet = view.to_screen(npc.x, npc.y, npc.z)
         if head and feet:  # nothing for a character behind the camera
             label_top = labels.draw_label(f"{NPC_NAME}  ..." if brain.busy else
-                                          "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - 4)
+                                          "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - S(4))
             if body.description:
-                labels.draw_status(body.description, int(feet[0]), int(feet[1]) + 6)
-            chat.draw_bubble(id(npc), int(head[0]), label_top - 2)
+                labels.draw_status(body.description, int(feet[0]), int(feet[1]) + S(6))
+            chat.draw_bubble(id(npc), int(head[0]), label_top - S(2))
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         if phead:
-            chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
+            chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - S(8))
         fps = 1 / refresh if refresh else 0
         if show_debug:
             hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"

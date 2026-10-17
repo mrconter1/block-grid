@@ -10,6 +10,7 @@ import sys
 import time
 
 import gamelog
+from ui import S, font
 
 log = gamelog.get("chat")
 
@@ -73,8 +74,8 @@ def clipboard_text():
 class ChatLog:
     def __init__(self, pygame, renderer):
         self.pg, self.r, self.Texture = pygame, renderer, renderer.Texture
-        self.font = pygame.font.SysFont("segoeui", 19)
-        self.bubble_font = pygame.font.SysFont("segoeui", 16)
+        self.font = font(pygame, "segoeui", 19)
+        self.bubble_font = font(pygame, "segoeui", 16)
         self.lines = []  # [(time, texture)]
         self.is_open = False
         self.input = ""
@@ -89,35 +90,35 @@ class ChatLog:
         if not speaker:
             log.info("system: %s", text)
         pg = self.pg
-        width = 640
+        width = S(640)
         prefix = f"<{speaker}> " if speaker else ""
         rows = wrap(self.font, prefix + text, width)
         lh = self.font.get_linesize()
-        surf = pg.Surface((width + 16, lh * len(rows) + 4), pg.SRCALPHA)
+        surf = pg.Surface((width + S(16), lh * len(rows) + S(4)), pg.SRCALPHA)
         for i, row in enumerate(rows):
             if i == 0 and speaker:
                 head = self.font.render(f"<{speaker}>", True, color)
-                surf.blit(head, (8, 2))
+                surf.blit(head, (S(8), S(2)))
                 rest = row[len(prefix) - 1:]
-                surf.blit(self.font.render(rest, True, TEXT), (8 + head.get_width(), 2))
+                surf.blit(self.font.render(rest, True, TEXT), (S(8) + head.get_width(), S(2)))
             else:
-                surf.blit(self.font.render(row, True, TEXT if speaker else MUTED), (8, 2 + i * lh))
+                surf.blit(self.font.render(row, True, TEXT if speaker else MUTED), (S(8), S(2) + i * lh))
         self.lines.append((time.perf_counter(), self.Texture.from_surface(self.r, surf)))
         self.lines = self.lines[-100:]
 
     def bubble(self, key, text):
         pg = self.pg
-        rows = wrap(self.bubble_font, text, 300)[:6]
-        if len(wrap(self.bubble_font, text, 300)) > 6:
+        rows = wrap(self.bubble_font, text, S(300))[:6]
+        if len(wrap(self.bubble_font, text, S(300))) > 6:
             rows[-1] = rows[-1][:-3] + "..."
         lh = self.bubble_font.get_linesize()
-        w = max(self.bubble_font.size(r)[0] for r in rows) + 16
-        h = lh * len(rows) + 10
-        surf = pg.Surface((w, h + 6), pg.SRCALPHA)
-        pg.draw.rect(surf, (255, 255, 255, 235), (0, 0, w, h), border_radius=8)
-        pg.draw.polygon(surf, (255, 255, 255, 235), [(w // 2 - 6, h), (w // 2 + 6, h), (w // 2, h + 6)])
+        w = max(self.bubble_font.size(r)[0] for r in rows) + S(16)
+        h = lh * len(rows) + S(10)
+        surf = pg.Surface((w, h + S(6)), pg.SRCALPHA)
+        pg.draw.rect(surf, (255, 255, 255, 235), (0, 0, w, h), border_radius=S(8))
+        pg.draw.polygon(surf, (255, 255, 255, 235), [(w // 2 - S(6), h), (w // 2 + S(6), h), (w // 2, h + S(6))])
         for i, row in enumerate(rows):
-            surf.blit(self.bubble_font.render(row, True, (25, 25, 30)), (8, 5 + i * lh))
+            surf.blit(self.bubble_font.render(row, True, (25, 25, 30)), (S(8), S(5) + i * lh))
         self.bubbles[key] = (time.perf_counter() + BUBBLE_LIFE, self.Texture.from_surface(self.r, surf))
 
     # --- input ----------------------------------------------------------------
@@ -181,7 +182,7 @@ class ChatLog:
         pg, r = self.pg, self.r
         now = time.perf_counter()
         sh = r.get_viewport().height
-        y = sh - 44
+        y = sh - S(44) - S(56) - S(24)   # above the item bar
         lh = self.font.get_linesize()
 
         if self.is_open:
@@ -190,14 +191,14 @@ class ChatLog:
             if shown != self.input_key:
                 surf = self.font.render(shown, True, TEXT)
                 self.input_tex, self.input_key = self.Texture.from_surface(r, surf), shown
-            box = pg.Rect(8, y - lh - 4, max(660, self.input_tex.width + 24), lh + 8)
+            box = pg.Rect(S(8), y - lh - S(4), max(S(660), self.input_tex.width + S(24)), lh + S(8))
             r.draw_blend_mode = BLEND
             r.draw_color = (0, 0, 0, 170)
             r.fill_rect(box)
-            src_w = min(self.input_tex.width, box.w - 16)
+            src_w = min(self.input_tex.width, box.w - S(16))
             self.input_tex.draw(pg.Rect(self.input_tex.width - src_w, 0, src_w, self.input_tex.height),
-                                pg.Rect(box.x + 8, box.y + 4, src_w, self.input_tex.height))
-            y = box.y - 6
+                                pg.Rect(box.x + S(8), box.y + S(4), src_w, self.input_tex.height))
+            y = box.y - S(6)
 
         shown_lines = self.lines[-(LOG_LINES_OPEN if self.is_open else LOG_LINES_CLOSED):]
         for born, tex in reversed(shown_lines):
@@ -208,6 +209,6 @@ class ChatLog:
             y -= tex.height
             r.draw_blend_mode = BLEND
             r.draw_color = (0, 0, 0, int(120 * alpha))
-            r.fill_rect(pg.Rect(8, y, tex.width, tex.height))
+            r.fill_rect(pg.Rect(S(8), y, tex.width, tex.height))
             tex.alpha = int(255 * alpha)
-            tex.draw(None, pg.Rect(8, y, tex.width, tex.height))
+            tex.draw(None, pg.Rect(S(8), y, tex.width, tex.height))
