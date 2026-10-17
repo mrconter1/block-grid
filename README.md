@@ -26,7 +26,9 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | Hold left click | break the block you point at (stone 1.5 s, dirt 0.6 s, grass/sand 0.5 s; not water). It drops, and you pick it up by walking near |
 | Right click | place the selected block against the face you point at |
 | 1-9 / click a slot | select a slot in the item bar (bottom middle) |
-| E | inventory: click a stack to pick it up, click a slot to put it down or swap |
+| E | inventory and crafting: click a stack to pick it up, click a slot to put it down or swap, click a recipe to make it |
+| Right click a crafting table / chest | crafting / open the chest |
+| Right click with a bucket | scoop up water (a water bucket pours it out again) |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
 | G | block edges (off by default) |
@@ -51,6 +53,13 @@ Programs run on their own thread in lockstep with the game and only get axioms:
 | `place(x, y, z)` | put a block of the selected slot there |
 | `items()` | blocks lying on the ground nearby |
 | `inventory()`, `selected()`, `select(i)` | its 36 slots and the selected item bar slot |
+| `recipes()`, `craft(name)` | the recipes, and making one |
+| `use(x, y, z)` | use the selected item (bucket) on a cell |
+| `chest_items/chest_put/chest_take(x, y, z, ...)` | chests |
+
+## Crafting
+
+planks x4 (1 log), sticks x4 (2 planks), crafting table (4 planks); at a crafting table: chest (8 planks), furnace (8 cobblestone), wooden pickaxe (3 planks + 2 sticks), stone pickaxe (3 cobblestone + 2 sticks), bucket (3 iron ingots); at a furnace: iron ingot (iron ore + coal). Pickaxes break stone and ores 2x/3x faster.
 | `wait(s)`, `say(text)`, `now()`, `print(...)` | |
 
 There is no pathfinding, following or automatic jumping: Claude builds those itself.

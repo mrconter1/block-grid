@@ -8,7 +8,30 @@ import math
 import random
 
 from world import (AIR, CHEST, COAL_ORE, COBBLESTONE, CRAFTING_TABLE, DIRT, FURNACE, GRASS, GRAVEL, IRON_ORE, LEAVES,
-                   LOG, PLANKS, RED_FLOWER, SAND, SNOW, STONE, TALL_GRASS, WATER, YELLOW_FLOWER, Character)
+                   LOG, PLANKS, RED_FLOWER, SAND, SNOW, STONE, TALL_GRASS, TILE_COLORS, TILE_NAMES, WATER,
+                   YELLOW_FLOWER, Character)
+
+# items that are not blocks (ids from 100, so they never clash with block types)
+STICK, COAL, IRON_INGOT, BUCKET, WATER_BUCKET, WOODEN_PICKAXE, STONE_PICKAXE = range(100, 107)
+ITEM_NAMES = {STICK: "stick", COAL: "coal", IRON_INGOT: "iron_ingot", BUCKET: "bucket",
+              WATER_BUCKET: "water_bucket", WOODEN_PICKAXE: "wooden_pickaxe", STONE_PICKAXE: "stone_pickaxe"}
+ITEM_COLORS = {STICK: (140, 104, 60), COAL: (36, 36, 40), IRON_INGOT: (200, 198, 196), BUCKET: (170, 170, 176),
+               WATER_BUCKET: (70, 110, 200), WOODEN_PICKAXE: (160, 124, 72), STONE_PICKAXE: (128, 128, 132)}
+NAMES = {**TILE_NAMES, **ITEM_NAMES}
+BY_NAME = {name: kind for kind, name in NAMES.items()}
+COLORS = {**TILE_COLORS, **ITEM_COLORS}
+ONE_PER_SLOT = (BUCKET, WATER_BUCKET, WOODEN_PICKAXE, STONE_PICKAXE)   # tools do not stack
+PICKAXE_SPEED = {WOODEN_PICKAXE: 2.0, STONE_PICKAXE: 3.0}               # on stone-like blocks
+STONY = (STONE, COBBLESTONE, COAL_ORE, IRON_ORE, FURNACE)
+
+
+def name_of(kind):
+    return NAMES.get(kind, str(kind))
+
+
+def is_block(kind):
+    return kind is not None and kind < 100
+
 
 STACK = 64
 HOTBAR = 9
@@ -19,7 +42,7 @@ BREAK_TIME = {   # seconds of holding; water cannot be broken
     RED_FLOWER: 0.05, YELLOW_FLOWER: 0.05, SNOW: 0.3, COBBLESTONE: 1.5,
 }
 # what a broken block leaves behind (None: nothing); anything not listed drops itself
-DROPS_AS = {STONE: COBBLESTONE, GRASS: DIRT, LEAVES: None, TALL_GRASS: None, SNOW: None}
+DROPS_AS = {STONE: COBBLESTONE, GRASS: DIRT, LEAVES: None, TALL_GRASS: None, SNOW: None, COAL_ORE: COAL}
 
 
 def drop_of(kind):
@@ -36,27 +59,47 @@ def breakable(kind):
 class Inventory:
     """slots[i] is None or [kind, count]. Slots 0-8 are the item bar; `selected` is one of them."""
 
-    def __init__(self):
-        self.slots = [None] * SLOTS
+    def __init__(self, size=SLOTS):
+        self.slots = [None] * size
         self.selected = 0
 
+    def __len__(self):
+        return len(self.slots)
+
+    def stack_size(self, kind):
+        return 1 if kind in ONE_PER_SLOT else STACK
+
     def add(self, kind, count=1):
-        """Put blocks in: onto matching stacks first, the item bar before the backpack.
+        """Put things in: onto matching stacks first, the item bar before the backpack.
         Returns how many did not fit."""
+        limit = self.stack_size(kind)
         for slot in self.slots:
-            if count and slot and slot[0] == kind and slot[1] < STACK:
-                moved = min(count, STACK - slot[1])
+            if count and slot and slot[0] == kind and slot[1] < limit:
+                moved = min(count, limit - slot[1])
                 slot[1] += moved
                 count -= moved
-        for i in range(SLOTS):
+        for i in range(len(self.slots)):
             if count and self.slots[i] is None:
-                moved = min(count, STACK)
+                moved = min(count, limit)
                 self.slots[i] = [kind, moved]
                 count -= moved
         return count
 
+    def remove(self, kind, count=1):
+        """Take things out, from the last slots first. Returns how many were taken."""
+        taken = 0
+        for i in reversed(range(len(self.slots))):
+            slot = self.slots[i]
+            if taken < count and slot and slot[0] == kind:
+                n = min(count - taken, slot[1])
+                slot[1] -= n
+                taken += n
+                if slot[1] <= 0:
+                    self.slots[i] = None
+        return taken
+
     def room_for(self, kind):
-        return any(s is None or (s[0] == kind and s[1] < STACK) for s in self.slots)
+        return any(s is None or (s[0] == kind and s[1] < self.stack_size(kind)) for s in self.slots)
 
     @property
     def selected_kind(self):
@@ -87,8 +130,9 @@ class Breaker:
     def reset(self):
         self.target, self.progress = None, 0.0
 
-    def hold(self, world, cell, dt):
-        """Keep breaking `cell` for dt seconds. Returns the broken block's kind when it breaks."""
+    def hold(self, world, cell, dt, tool=None):
+        """Keep breaking `cell` for dt seconds (faster with a pickaxe on stony blocks).
+        Returns the broken block's kind when it breaks."""
         if cell != self.target:
             self.target, self.progress = cell, 0.0
         x, y, z = cell
@@ -96,7 +140,7 @@ class Breaker:
         if not breakable(kind):
             self.reset()
             return None
-        self.progress += dt
+        self.progress += dt * (PICKAXE_SPEED.get(tool, 1.0) if kind in STONY else 1.0)
         if self.progress >= BREAK_TIME[kind]:
             self.reset()
             world.set_block(x, y, z, AIR)

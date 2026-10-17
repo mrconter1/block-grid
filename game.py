@@ -35,10 +35,12 @@ from body import VIEW_RADIUS, Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from inventory_ui import InventoryUI
-from items import BREAK_TIME, HOTBAR, Breaker, Drops, Inventory, breakable, drop_of
+import crafting
+from items import (BREAK_TIME, BUCKET, HOTBAR, WATER_BUCKET, Breaker, Drops, Inventory, breakable, drop_of, is_block,
+                   name_of)
 from llm import DEFAULT_MODEL, load_env
 from ui import S, font
-from world import (AIR, PLANTS, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
+from world import (AIR, CHEST, CRAFTING_TABLE, PLANTS, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
@@ -229,9 +231,6 @@ def main():
     trail_at = -1e9
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
     game_time = 0.0
-    if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
-        path = sys.argv[sys.argv.index("--program") + 1]
-        body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
     check_in = float(os.environ.get("BLOCK_GRID_CHECKIN", "5"))
     brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS, check_in), check_in=check_in)
     chat = ChatLog(pygame, canvas)
@@ -264,7 +263,31 @@ def main():
     player_inv, npc_inv = Inventory(), Inventory()
     breaker = Breaker()            # the block the player is holding the left button on
     drops = Drops()                # blocks lying in the world
-    inv_ui = InventoryUI(pygame, canvas, player_inv)
+    chests = {}                    # (x, y, z) -> the chest's Inventory
+
+    def craft_for(inv, char, name_of_char):
+        def make(recipe):
+            why = crafting.craft(inv, recipe, world, char)
+            if not why:
+                log.info("%s crafted %s", name_of_char, recipe[0])
+            return why
+        return make
+
+    inv_ui = InventoryUI(pygame, canvas, player_inv, recipes=(
+        crafting.RECIPES, lambda r: crafting.missing(player_inv, r, world, player),
+        craft_for(player_inv, player, PLAYER_NAME)))
+
+    def chest_at(cell):
+        return chests.setdefault(cell, Inventory(27))
+
+    def spill_chest(cell):
+        """A broken chest drops what was in it."""
+        chest = chests.pop(cell, None)
+        if chest:
+            for slot in chest.slots:
+                if slot:
+                    for _ in range(slot[1]):
+                        drops.spawn(slot[0], *cell)
     breaking = False               # left button held over the world
     npc_breaker = Breaker()
     npc_dug_at = -1.0  # game time of Claude's last dig() call: progress survives short pauses
@@ -284,8 +307,10 @@ def main():
         if not eyes_reach(npc, x, y, z) or not breakable(world.block(x, y, z)):
             npc_breaker.reset()
             return 0.0
-        kind = npc_breaker.hold(world, cell, dt)
+        kind = npc_breaker.hold(world, cell, dt, tool=npc_inv.selected_kind)
         if kind:
+            if kind == CHEST:
+                spill_chest(cell)
             if drop_of(kind):
                 drops.spawn(drop_of(kind), x, y, z)
             log.info("%s broke %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
@@ -298,6 +323,8 @@ def main():
             return False
         x, y, z = cell
         kind = npc_inv.selected_kind
+        if not is_block(kind):
+            return False
         attached = any(world.blocking(x + dx, y + dy, z + dz) for dx, dy, dz in
                        ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)))
         if kind is None or not eyes_reach(npc, x, y, z) or not cell_free(x, y, z) or not attached:
@@ -307,8 +334,62 @@ def main():
         log.info("%s placed %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
         return True
 
+    def npc_use(cell):
+        """Claude's use(): a bucket scoops water, a water bucket pours it into an empty cell."""
+        x, y, z = cell
+        selected = npc_inv.selected_kind
+        if not eyes_reach(npc, x, y, z):
+            return "out of reach"
+        if selected == BUCKET:
+            if world.block(x, y, z) != WATER:
+                return "no water there"
+            world.set_block(x, y, z, AIR)
+            npc_inv.slots[npc_inv.selected] = [WATER_BUCKET, 1]
+            return "filled the bucket"
+        if selected == WATER_BUCKET:
+            if not cell_free(x, y, z):
+                return "that cell is not free"
+            world.set_block(x, y, z, WATER)
+            npc_inv.slots[npc_inv.selected] = [BUCKET, 1]
+            return "poured the water"
+        return "the selected slot holds nothing to use"
+
+    def npc_craft(name):
+        recipe = crafting.BY_NAME.get(name)
+        if not recipe:
+            return f"no recipe called {name}"
+        return craft_for(npc_inv, npc, NPC_NAME)(recipe) or "made it"
+
+    def npc_chest(cell):
+        x, y, z = cell
+        if world.block(x, y, z) != CHEST:
+            return None, "no chest there"
+        if not eyes_reach(npc, x, y, z):
+            return None, "out of reach"
+        return chest_at(cell), ""
+
+    def npc_chest_items(cell):
+        chest, why = npc_chest(cell)
+        if chest is None:
+            return why
+        return [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]} for sl in chest.slots]
+
+    def npc_chest_move(cell, name, count, into_chest):
+        chest, why = npc_chest(cell)
+        if chest is None:
+            return why
+        kind = crafting.BY_NAME_KIND.get(name)
+        if kind is None:
+            return f"unknown item {name}"
+        src, dst = (npc_inv, chest) if into_chest else (chest, npc_inv)
+        moved = src.remove(kind, count)
+        left = dst.add(kind, moved)
+        if left:
+            src.add(kind, left)
+        return moved - left
+
     def npc_items():
-        return [{"kind": TILE_NAMES[d.kind], "x": round(d.x, 2), "y": round(d.y, 2), "z": round(d.z, 2)}
+        return [{"kind": name_of(d.kind), "x": round(d.x, 2), "y": round(d.y, 2), "z": round(d.z, 2)}
                 for d in list(drops.items)
                 if ((d.x - npc.x) ** 2 + (d.y - npc.y) ** 2) ** 0.5 <= VIEW_RADIUS]
 
@@ -320,10 +401,18 @@ def main():
 
     body.hooks = {
         "dig": npc_dig, "place": npc_place, "items": npc_items,
-        "inventory": lambda: [None if sl is None else {"kind": TILE_NAMES[sl[0]], "count": sl[1]}
+        "inventory": lambda: [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]}
                               for sl in npc_inv.slots],
+        "use": npc_use, "craft": npc_craft,
+        "recipes": lambda: [crafting.describe(r) for r in crafting.RECIPES],
+        "chest_items": npc_chest_items,
+        "chest_put": lambda cell, name, count: npc_chest_move(cell, name, count, True),
+        "chest_take": lambda cell, name, count: npc_chest_move(cell, name, count, False),
         "selected": lambda: npc_inv.selected, "select": npc_select,
     }
+    if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
+        path = sys.argv[sys.argv.index("--program") + 1]
+        body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
     # right mouse button: a drag rotates the camera, a click (barely moving) places a block
     rotating, rotate_from = False, (0, 0)  # Ctrl held: the mouse turns the camera
 
@@ -350,17 +439,49 @@ def main():
         can_break = breakable(kind)
         cell = (x + nx, y + ny, z + nz)
         selected = player_inv.selected_kind
-        place = cell if selected is not None and cell_free(*cell) else None
+        place = cell if selected is not None and (is_block(selected) or selected == WATER_BUCKET) \
+            and cell_free(*cell) else None
         hints = ([f"hold left: break ({BREAK_TIME[kind]:.1f} s)"] if can_break else []) + \
-                ([f"right click: place {TILE_NAMES[selected]}"] if place else [])
+                (["right click: open"] if kind in (CRAFTING_TABLE, CHEST) else
+                 [f"right click: place {name_of(selected).replace('_', ' ')}"] if place else [])
         return can_break, place, "   ".join(hints)
 
     def place_block(hit):
         _can_break, place, _ = block_actions(hit)
-        if place:
+        if place and is_block(player_inv.selected_kind):
             kind = player_inv.take_selected()
             world.set_block(*place, kind)
             log.info("placed %s at %s", TILE_NAMES[kind], place)
+
+    def right_click(pos):
+        """A crafting table opens crafting, a chest opens the chest; a bucket scoops water and a
+        water bucket pours it; otherwise the selected block is placed against the face."""
+        selected = player_inv.selected_kind
+        if selected == BUCKET:
+            wet = view.pick_block(*pos, include_water=True)
+            if wet and world.block(*wet[0]) == WATER and within_reach(*wet[0]):
+                world.set_block(*wet[0], AIR)
+                player_inv.slots[player_inv.selected] = [WATER_BUCKET, 1]
+                log.info("filled a bucket at %s", wet[0])
+            return
+        hit = view.pick_block(*pos)
+        if not hit:
+            return
+        kind = world.block(*hit[0])
+        if within_reach(*hit[0]) and kind == CRAFTING_TABLE:
+            inv_ui.mode = "inventory"
+            return
+        if within_reach(*hit[0]) and kind == CHEST:
+            inv_ui.open_chest(chest_at(hit[0]))
+            return
+        if selected == WATER_BUCKET:
+            _b, place, _ = block_actions(hit)
+            if place:
+                world.set_block(*place, WATER)
+                player_inv.slots[player_inv.selected] = [BUCKET, 1]
+                log.info("poured water at %s", place)
+            return
+        place_block(hit)
 
     def mouse_on(char, mx, my):
         box = view.screen_box(char)
@@ -436,9 +557,7 @@ def main():
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
                 if not inv_ui.open:
-                    hit = view.pick_block(*event.pos)
-                    if hit:
-                        place_block(hit)
+                    right_click(event.pos)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 2 and not inv_ui.open and not rotating:
                 # hold the middle button (or Ctrl) and move the mouse to turn the camera
                 rotating, rotate_from = True, event.pos
@@ -452,7 +571,7 @@ def main():
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
-                if inv_ui.click(event.pos):
+                if inv_ui.click(event.pos, now):
                     pass                      # the item bar or the inventory panel took it
                 elif mouse_on(npc, mx, my):
                     chat.open()
@@ -497,15 +616,17 @@ def main():
         if breaking and not inv_ui.open and not rotating:
             hit = view.pick_block(*pygame.mouse.get_pos())
             if hit and within_reach(*hit[0]):
-                kind = breaker.hold(world, hit[0], dt)
+                kind = breaker.hold(world, hit[0], dt, tool=player_inv.selected_kind)
                 if kind:
+                    if kind == CHEST:
+                        spill_chest(hit[0])
                     if drop_of(kind):
                         drops.spawn(drop_of(kind), *hit[0])
                     log.info("broke %s at %s", TILE_NAMES[kind], hit[0])
             else:
                 breaker.reset()
         for inv, kind in drops.update(world, dt, [(player, player_inv, None), (npc, npc_inv, None)]):
-            log.info("%s picked up %s", PLAYER_NAME if inv is player_inv else NPC_NAME, TILE_NAMES[kind])
+            log.info("%s picked up %s", PLAYER_NAME if inv is player_inv else NPC_NAME, name_of(kind))
         # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
         view.time = game_time
@@ -583,7 +704,7 @@ def main():
             hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   {clock(view.time_of_day)}   camera {view.distance:.0f}   {fps:.0f} fps"
                      f"   drops {len(drops.items)}", now)
         chat.draw()
-        inv_ui.draw(pygame.mouse.get_pos())
+        inv_ui.draw(pygame.mouse.get_pos(), now)
 
         mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
         view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover,

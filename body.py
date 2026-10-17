@@ -136,6 +136,9 @@ class Body:
             run.result = self.hooks["dig"](args[0], dt)
         elif kind == "place":
             run.result = self.hooks["place"](args[0])
+        elif kind == "call":   # anything else that changes the world runs on the game thread too
+            name, call_args = args
+            run.result = self.hooks[name](*call_args)
         run.parked.clear()
         run.go.set()
 
@@ -202,6 +205,24 @@ class Body:
         def selected():
             return body.hooks["selected"]()
 
+        def recipes():
+            return body.hooks["recipes"]()
+
+        def craft(name):
+            return body._sync(run_, ("call", "craft", (str(name),)))
+
+        def use(x, y, z):
+            return body._sync(run_, ("call", "use", (cell(x, y, z),)))
+
+        def chest_items(x, y, z):
+            return body._sync(run_, ("call", "chest_items", (cell(x, y, z),)))
+
+        def chest_put(x, y, z, kind, count=1):
+            return body._sync(run_, ("call", "chest_put", (cell(x, y, z), str(kind), int(count))))
+
+        def chest_take(x, y, z, kind, count=1):
+            return body._sync(run_, ("call", "chest_take", (cell(x, y, z), str(kind), int(count))))
+
         def select(slot):
             return body.hooks["select"](int(slot))
 
@@ -216,7 +237,8 @@ class Body:
             "__name__": "__program__",
             "me": me, "block": block, "others": others, "move": move, "wait": wait, "jump": jump,
             "dig": dig, "place": place, "items": items, "inventory": inventory,
-            "selected": selected, "select": select,
+            "selected": selected, "select": select, "recipes": recipes, "craft": craft, "use": use,
+            "chest_items": chest_items, "chest_put": chest_put, "chest_take": chest_take,
             "say": say, "now": now, "print": log,
             "math": math, "random": random,
             "WALK_SPEED": WALK_SPEED, "RUN_SPEED": RUN_SPEED, "WORLD_W": GRID_W, "WORLD_H": GRID_H,

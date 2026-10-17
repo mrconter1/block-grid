@@ -3,7 +3,7 @@
 import math
 
 from body import VIEW_RADIUS
-from items import BREAK_TIME, PICKUP_RADIUS
+from items import BREAK_TIME, PICKUP_RADIUS, name_of
 from world import DIRT, GRASS, STONE
 
 REACH = 5.0
@@ -13,7 +13,18 @@ from world import (CHAR_HEIGHT, CHAR_SIZE, GRAVITY, GRID_H, GRID_W, JUMP_SPEED, 
 MAP_RADIUS = 20
 
 
+def recipe_text():
+    from crafting import RECIPES
+    parts = []
+    for name, _out, count, needs, station in RECIPES:
+        need = " + ".join(f"{n} {name_of(k)}" for k, n in needs.items())
+        parts.append(f"{name}{' x' + str(count) if count > 1 else ''} = {need}"
+                     + (f" at a {name_of(station)}" if station is not None else ""))
+    return "; ".join(parts)
+
+
 def system_prompt(name, player_name, hear_radius, check_in):
+    RECIPE_TEXT = recipe_text()
     walk = WALK_SPEED / 60
     run = RUN_SPEED / 60
     return f"""You are {name}, a character living in Block Grid, a 3D world made of blocks. You are
@@ -25,7 +36,11 @@ A 3D world of {GRID_W}x{GRID_H} columns of blocks, with hills, cliffs, stone mou
 the peaks, lakes, and trees (log trunks with leaves). Block types: {", ".join(TILE_NAMES.values())}.
 Stone holds veins of coal_ore and iron_ore, deeper lakes have gravel on the bottom, and tall_grass
 and flowers grow on the grass; plants have no collision. Breaking stone gives cobblestone, grass
-gives dirt, and leaves, tall_grass and snow give nothing; everything else drops itself. x grows east, y grows south, z grows up. Block (i, j, k) fills
+gives dirt, coal_ore gives coal, and leaves, tall_grass and snow give nothing; everything else drops
+itself. Besides blocks there are items: stick, coal, iron_ingot, bucket, water_bucket, wooden_pickaxe
+and stone_pickaxe. Holding a pickaxe (selected) breaks stone, cobblestone, ores and furnaces 2x
+(wooden) or 3x (stone) faster. Recipes (see recipes()): {RECIPE_TEXT}.
+A chest holds 27 stacks; breaking it drops what is inside. x grows east, y grows south, z grows up. Block (i, j, k) fills
 i <= x < i+1, j <= y < j+1, k <= z < k+1. The world is made of individual blocks, so there can be
 holes, tunnels and overhangs. Days pass: a whole day and night takes 20 minutes, with sunrise
 at 06:00 and sunset at 18:00, and nights are dark but moonlit; the height of a column is one above its highest block, and someone
@@ -96,6 +111,13 @@ place(x, y, z) -> bool    put one block of your selected slot into that cell (on
 items() -> list           [{{"kind", "x", "y", "z"}}] blocks lying on the ground within {VIEW_RADIUS:.0f} blocks
 inventory() -> list       your 36 slots: None or {{"kind": str, "count": int}}; 0-8 are the item bar
 selected() -> int         your selected item bar slot; select(i) chooses slot i (0-8)
+recipes() -> list         every recipe: {{"name", "makes", "count", "needs": {{item: n}}, "station"}}
+craft(name) -> str        make one batch of a recipe from your inventory (one frame): "made it", or why
+                          not ("missing planks x2", "needs a crafting_table within 4.5 blocks", ...)
+use(x, y, z) -> str       use the selected item on a cell: a bucket scoops water, a water_bucket pours it
+chest_items(x, y, z)      the 27 slots of a chest within reach (None or {{"kind", "count"}}), or why not
+chest_put(x, y, z, kind, count=1) / chest_take(x, y, z, kind, count=1)
+                          move items between your inventory and a chest; returns how many moved
 wait(seconds=0)           stand still that long; wait(0) is one frame
 say(text)                 speak from inside a program
 now() -> float            game time in seconds
@@ -176,15 +198,15 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
         held = {}
         for slot in inventory.slots:
             if slot:
-                held[TILE_NAMES[slot[0]]] = held.get(TILE_NAMES[slot[0]], 0) + slot[1]
+                held[name_of(slot[0])] = held.get(name_of(slot[0]), 0) + slot[1]
         sel = inventory.slots[inventory.selected]
         lines.append("Inventory: " + (", ".join(f"{k} x{v}" for k, v in held.items()) if held else "empty")
-                     + f"; selected slot {inventory.selected} ({TILE_NAMES[sel[0]] + ' x' + str(sel[1]) if sel else 'empty'}).")
+                     + f"; selected slot {inventory.selected} ({name_of(sel[0]) + ' x' + str(sel[1]) if sel else 'empty'}).")
     near = sorted(((math.hypot(d.x - me.x, d.y - me.y), d) for d in drops), key=lambda t: t[0])
     near = [(dist, d) for dist, d in near if dist <= VIEW_RADIUS]
     if near:
         lines.append(f"Blocks lying on the ground nearby ({len(near)}): " + "; ".join(
-            f"{TILE_NAMES[d.kind]} at ({d.x:.1f}, {d.y:.1f}, {d.z:.1f})" for _dist, d in near[:8]))
+            f"{name_of(d.kind)} at ({d.x:.1f}, {d.y:.1f}, {d.z:.1f})" for _dist, d in near[:8]))
     x0, y0, grid = ascii_map(world, me.x, me.y, marks)
     lines.append(f"Height map around you: top-left column is ({x0}, {y0}), one character per column, rows go "
                  f"south. Each character is the column's height in base 36 (0-9 then a=10 ... z=35), ~ water, "

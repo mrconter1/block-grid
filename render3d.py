@@ -18,7 +18,7 @@ import math
 import moderngl
 import numpy as np
 
-from items import ITEM_SIZE
+from items import COLORS, ITEM_SIZE
 from world import (AIR, BLOCK_TYPES, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, OPAQUE, PLANTS, SEA_LEVEL,
                    TILE_COLORS, WATER)
 
@@ -1018,7 +1018,7 @@ class Renderer3D:
         d /= np.linalg.norm(d)
         return np.array([p0[0], -p0[1], p0[2]]), np.array([d[0], -d[1], d[2]])
 
-    def pick_block(self, mx, my, max_dist=300.0):
+    def pick_block(self, mx, my, max_dist=300.0, include_water=False):
         """The block the mouse points at: walk the ray voxel by voxel (3D DDA) to the first
         non-air block. Returns ((x, y, z), (nx, ny, nz)) with the normal of the face the ray
         came in through, or None."""
@@ -1045,7 +1045,8 @@ class Renderer3D:
             x, y, z = cell
             if z < 0 or (z >= MAX_HEIGHT and d[2] > 0):
                 return None
-            if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z] not in (AIR, WATER):
+            if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z] != AIR and \
+                    (include_water or w.voxels[y, x, z] != WATER):
                 return (x, y, z), normal
             axis = min(range(3), key=lambda i: t_next[i])
             t = t_next[axis]
@@ -1153,7 +1154,7 @@ class Renderer3D:
             verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
         for i, item in enumerate(drops):   # blocks on the ground: small cubes that bob
             bob = 0.08 + 0.05 * math.sin(self.time * 3.0 + i * 1.7)
-            verts += self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, TILE_COLORS[item.kind])
+            verts += self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, COLORS[item.kind])
         char_vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes()) if verts else None
 
         # 1. shadow map: the depth of everything as the sun sees it
