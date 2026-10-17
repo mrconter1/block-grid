@@ -24,7 +24,8 @@ assistant here: you are an inhabitant of this world with your own curiosity and 
 A 3D world of {GRID_W}x{GRID_H} columns of blocks: grass, dirt, sand, water and stone, with hills,
 cliffs and stone mountains. x grows east, y grows south, z grows up. Block (i, j, k) fills
 i <= x < i+1, j <= y < j+1, k <= z < k+1. The world is made of individual blocks, so there can be
-holes, tunnels and overhangs; the height of a column is one above its highest block, and someone
+holes, tunnels and overhangs. Days pass: a whole day and night takes 20 minutes, with sunrise
+at 06:00 and sunset at 18:00, and nights are dark but moonlit; the height of a column is one above its highest block, and someone
 standing on top of it has their feet at that height. Sea level is
 {SEA_LEVEL}: lakes and the sea fill every open cell below it with water, over a sandy bottom that
 gets deeper away from the shore. You can swim: in water you move at about half speed and slowly
@@ -115,6 +116,11 @@ that finishes."""
 HEIGHT_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
+def daypart(hhmm):
+    h = int(hhmm[:2])
+    return "night" if h < 5 or h >= 20 else "dawn" if h < 7 else "evening" if h >= 17 else "day"
+
+
 def trails_self(trails):
     """The first trail is the one of whoever the status is for."""
     return next(iter(trails))
@@ -139,10 +145,11 @@ def ascii_map(world, cx, cy, marks):
 
 
 def status(world, me, others, program, program_age, game_time, program_log=(), still_for=0.0,
-           inventory=None, drops=(), trails=None):
+           inventory=None, drops=(), trails=None, clock_time=None):
     """others: [(name, character)]. program: description or None. program_log:
     the running program's latest print() lines. still_for: seconds since you last moved."""
-    lines = [f"[status] game time {game_time:.0f} s. You are at ({me.x:.1f}, {me.y:.1f}), feet at z {me.z:.1f}"
+    when = f" Time of day {clock_time} ({daypart(clock_time)})." if clock_time else ""
+    lines = [f"[status] game time {game_time:.0f} s.{when} You are at ({me.x:.1f}, {me.y:.1f}), feet at z {me.z:.1f}"
              f"{'' if me.on_ground else ' (in the air)'}."
              + (f" You have not moved for {still_for:.0f} s." if still_for >= 3 else "")]
     lines.append(f"Program: '{program}', running for {program_age:.0f} s." if program else

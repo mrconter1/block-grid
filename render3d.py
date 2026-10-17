@@ -28,10 +28,57 @@ DISTANCE_MIN, DISTANCE_MAX = 6.0, 120.0   # camera distance from the player, in 
 # 0..3 open sides at a corner; the shader turns colours into linear light (gamma 2.2),
 # so these become about 0.49 / 0.65 / 0.81 / 1.0 of the light
 AO_CURVE = np.array([0.72, 0.82, 0.91, 1.0], dtype=np.float32)
-SUN = np.array([-0.42, 0.38, 0.72])                                # towards the sun, in GL axes
-SUN = SUN / np.linalg.norm(SUN)
+DAY_LENGTH = 20 * 60.0        # seconds for a whole day and night
+START_TIME = 0.30             # time of day at the start (0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight)
+SUN_TILT = 0.35               # the sun and moon pass a little to the south
 SHADOW_SIZE = 2048
-SKY_ZENITH, SKY_HORIZON = (0.33, 0.55, 0.85), (0.74, 0.84, 0.94)
+SKY_ZENITH, SKY_HORIZON = (0.33, 0.55, 0.85), (0.74, 0.84, 0.94)   # midday
+
+
+def mix(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return tuple(x + (y - x) * t for x, y in zip(a, b))
+
+
+def smoothstep(a, b, x):
+    t = max(0.0, min(1.0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def sky_state(time_of_day):
+    """Everything the light depends on at a time of day (0..1): directions to the sun and
+    moon (GL axes), which of them lights the world, its colour, the sky light from above
+    and below, the sky colours, and how much the stars show."""
+    a = 2 * math.pi * time_of_day          # 0: sunrise in the east, pi/2: noon, pi: sunset
+    sun = np.array([math.cos(a), -SUN_TILT, math.sin(a)])
+    sun /= np.linalg.norm(sun)
+    moon = np.array([-sun[0], sun[1], -sun[2]])
+    day = smoothstep(-0.10, 0.25, sun[2])            # 0 at night, 1 in daylight
+    dusk = smoothstep(0.35, 0.0, abs(sun[2])) * smoothstep(-0.25, 0.0, sun[2])   # low sun glow
+    if sun[2] > -0.04:
+        light_dir = sun
+        strength = smoothstep(-0.04, 0.2, sun[2]) * 1.5
+        color = mix((1.0, 0.93, 0.82), (1.0, 0.62, 0.38), dusk)
+    else:
+        light_dir = moon
+        strength = smoothstep(-0.04, 0.2, moon[2]) * 0.32
+        color = (0.62, 0.72, 1.0)
+    sun_color = tuple(c * strength for c in color)
+    night_amb = 0.10
+    amb = night_amb + (1 - night_amb) * day
+    sky_up = tuple(c * amb for c in mix((0.28, 0.36, 0.50), (0.35, 0.30, 0.42), dusk * 0.6))
+    sky_down = tuple(c * amb for c in (0.15, 0.13, 0.10))
+    zenith = mix(mix((0.015, 0.025, 0.07), SKY_ZENITH, day), (0.30, 0.34, 0.58), dusk * 0.7)
+    horizon = mix(mix((0.05, 0.07, 0.14), SKY_HORIZON, day), (0.96, 0.62, 0.42), dusk)
+    return {"sun": sun, "moon": moon, "light_dir": light_dir, "sun_color": sun_color,
+            "sky_up": sky_up, "sky_down": sky_down, "zenith": zenith, "horizon": horizon,
+            "stars": 1 - smoothstep(-0.20, 0.05, sun[2]), "day": day, "angle": a}
+
+
+def clock(time_of_day):
+    """'HH:MM', with sunrise at 06:00 and sunset at 18:00."""
+    minutes = int(((time_of_day * 24 + 6) % 24) * 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
 FOG_START, FOG_END = 95.0, 190.0                                   # blocks from the player
 VERTEX_FORMAT = "3f 3f 3f 2f"   # position, colour (albedo x AO), normal, uv
 
@@ -72,7 +119,10 @@ void main() {
 WORLD_FS = """
 #version 330
 uniform float grid;
-uniform vec3 sun;
+uniform vec3 sun;           // towards whichever of sun and moon lights the world
+uniform vec3 sun_color;
+uniform vec3 sky_up;
+uniform vec3 sky_down;
 uniform vec3 eye;           // camera position
 uniform vec3 focus;         // the player, for distance haze
 uniform vec3 sky_horizon;
@@ -108,8 +158,8 @@ void main() {
     vec3 albedo = pow(v_color, vec3(2.2));                // colours and AO into linear light
     float ndl = max(dot(n, sun), 0.0);
     float shadow = ndl > 0.0 ? sun_visible() : 0.0;
-    vec3 sun_light = vec3(1.0, 0.93, 0.82) * 1.5 * ndl * shadow;
-    vec3 sky_light = mix(vec3(0.15, 0.13, 0.10), vec3(0.28, 0.36, 0.50), 0.5 + 0.5 * n.z);  // bounce .. sky
+    vec3 sun_light = sun_color * ndl * shadow;
+    vec3 sky_light = mix(sky_down, sky_up, 0.5 + 0.5 * n.z);  // bounce .. sky
     vec3 color = albedo * (sun_light + sky_light);
     if (water < 0.5 && v_pos.z < sea_level - 0.01) {
         // under water: light is absorbed with depth, red first, so the bottom turns dark blue-green
@@ -126,7 +176,7 @@ void main() {
         vec3 sky = pow(sky_horizon, vec3(2.2)) * 1.2;
         color = mix(color, sky, fresnel * 0.6);
         vec3 h = normalize(sun + v);
-        color += vec3(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 120.0) * 3.0 * shadow;
+        color += sun_color * pow(max(dot(n, h), 0.0), 120.0) * 2.0 * shadow;
         alpha = mix(0.72, 0.96, fresnel);
     }
     color = aces(color * 0.6);
@@ -242,21 +292,57 @@ void main() {}
 SKY_VS = """
 #version 330
 in vec2 in_pos;
-out float v_h;
+out vec2 v_ndc;
 void main() {
     gl_Position = vec4(in_pos, 0.9999, 1.0);
-    v_h = in_pos.y * 0.5 + 0.5;
+    v_ndc = in_pos;
 }
 """
 
 SKY_FS = """
 #version 330
+uniform mat4 inv_vp;
+uniform vec3 eye;
 uniform vec3 zenith;
 uniform vec3 horizon;
-in float v_h;
+uniform vec3 sun_dir;
+uniform vec3 moon_dir;
+uniform float stars;
+uniform float angle;        // how far the sky has turned (the sun's angle)
+in vec2 v_ndc;
 out vec4 f_color;
+
+float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
 void main() {
-    f_color = vec4(mix(horizon, zenith, smoothstep(0.0, 1.0, v_h)), 1.0);
+    vec4 far = inv_vp * vec4(v_ndc, 1.0, 1.0);
+    vec3 dir = normalize(far.xyz / far.w - eye);
+    float up = dir.z;
+    vec3 color = mix(horizon, zenith, smoothstep(0.0, 0.55, up));
+    color = mix(color, horizon * 0.7, smoothstep(0.0, -0.3, up));     // below the horizon
+    // the sun: a disc with a glow
+    float s = dot(dir, sun_dir);
+    color += vec3(1.0, 0.85, 0.6) * pow(max(s, 0.0), 300.0) * 0.6;
+    color = mix(color, vec3(1.0, 0.97, 0.88), smoothstep(0.9993, 0.9996, s));
+    // the moon: a pale disc
+    float m = dot(dir, moon_dir);
+    color = mix(color, vec3(0.85, 0.88, 0.95), smoothstep(0.9995, 0.9997, m) * (1.0 - smoothstep(-0.1, 0.0, -moon_dir.z) * 0.0));
+    // stars, fixed to the turning sky
+    if (stars > 0.0 && up > 0.0) {
+        float c = cos(-angle), sn = sin(-angle);
+        vec3 d = vec3(c * dir.x - sn * dir.z, dir.y, sn * dir.x + c * dir.z);
+        vec3 cell = floor(d * 160.0);
+        float h = hash(cell);
+        if (h > 0.996) {
+            float twinkle = 0.6 + 0.4 * sin(h * 900.0 + angle * 400.0);
+            color += vec3(0.9, 0.92, 1.0) * stars * twinkle * smoothstep(0.0, 0.15, up) * (h - 0.996) * 250.0;
+        }
+    }
+    f_color = vec4(color, 1.0);
 }
 """
 
@@ -534,6 +620,9 @@ class Renderer3D:
         self.pitch = math.radians(38)
         self.mvp = np.identity(4)
         self.time = 0.0                  # seconds, for the waves
+        self.day_start = START_TIME      # time of day when the game started (F4 moves it on)
+        self.time_of_day = START_TIME
+        self.sky = sky_state(self.time_of_day)
         self.chunks = {}
         world.dirty.clear()
         for cy in range(0, GRID_H, CHUNK):
@@ -671,6 +760,7 @@ class Renderer3D:
 
     def set_camera(self, x, y, z):
         target = np.array([x, -y, z], dtype=np.float64)
+        self.sky = sky_state(self.time_of_day)
         cp = math.cos(self.pitch)
         d = np.array([math.cos(self.yaw) * cp, -math.sin(self.yaw) * cp, math.sin(self.pitch)])
         eye = target + d * self.camera_clear(x, y, z, d)
@@ -689,12 +779,13 @@ class Renderer3D:
         snapped to whole shadow-map texels so shadows do not shimmer as the player moves."""
         half = max(40.0, min(170.0, view_half * 1.15))
         up = np.array([0.0, 0.0, 1.0])
-        side = np.cross(SUN, up)
+        light = self.sky["light_dir"]
+        side = np.cross(light, up)
         side /= np.linalg.norm(side)
-        upv = np.cross(side, SUN)
+        upv = np.cross(side, light)
         texel = 2 * half / SHADOW_SIZE
         snapped = target - side * (np.dot(target, side) % texel) - upv * (np.dot(target, upv) % texel)
-        eye = snapped + SUN * 200.0
+        eye = snapped + light * 200.0
         view = look_at(eye, snapped, up)
         self.light_mvp = ortho(half, half, 50.0, 400.0) @ view
 
@@ -879,19 +970,30 @@ class Renderer3D:
         # 2. the screen: sky, then world and characters lit by sun and sky
         ctx.screen.use()
         ctx.viewport = (0, 0, self.size[0], self.size[1])
-        ctx.clear(*SKY_HORIZON, depth=1.0)
+        sky = self.sky
+        ctx.clear(*sky["horizon"], depth=1.0)
         ctx.disable(moderngl.DEPTH_TEST)
-        self.sky_prog["zenith"].value = SKY_ZENITH
-        self.sky_prog["horizon"].value = SKY_HORIZON
+        sp = self.sky_prog
+        sp["inv_vp"].write(np.linalg.inv(self.mvp).T.astype(np.float32).tobytes())
+        sp["eye"].value = tuple(self.eye)
+        sp["zenith"].value = sky["zenith"]
+        sp["horizon"].value = sky["horizon"]
+        sp["sun_dir"].value = tuple(sky["sun"])
+        sp["moon_dir"].value = tuple(sky["moon"])
+        sp["stars"].value = sky["stars"]
+        sp["angle"].value = sky["angle"]
         self.sky_vao.render(moderngl.TRIANGLE_STRIP)
         ctx.enable(moderngl.DEPTH_TEST)
         prog = self.world_prog
         prog["mvp"].write(mvp)
         prog["light_mvp"].write(light_mvp)
-        prog["sun"].value = tuple(SUN)
+        prog["sun"].value = tuple(sky["light_dir"])
+        prog["sun_color"].value = sky["sun_color"]
+        prog["sky_up"].value = sky["sky_up"]
+        prog["sky_down"].value = sky["sky_down"]
         prog["eye"].value = tuple(self.eye)
         prog["focus"].value = tuple(self.focus)
-        prog["sky_horizon"].value = SKY_HORIZON
+        prog["sky_horizon"].value = sky["horizon"]
         prog["fog_start"].value = FOG_START
         prog["fog_end"].value = FOG_END
         prog["grid"].value = 1.0 if show_grid else 0.0
@@ -930,8 +1032,8 @@ class Renderer3D:
         cp["mvp"].write(mvp)
         cp["focus"].value = tuple(self.focus)
         cp["eye"].value = tuple(self.eye)
-        cp["sky_horizon"].value = SKY_HORIZON
-        cp["light"].value = 1.0
+        cp["sky_horizon"].value = sky["horizon"]
+        cp["light"].value = 0.12 + 0.88 * sky["day"]
         for off in offsets:
             cp["offset"].value = off
             self.cloud_vao.render()

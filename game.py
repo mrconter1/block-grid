@@ -18,6 +18,7 @@ Controls:
     Click Claude        open the chat
     G                   toggle grid lines
     F3                  debug stats and controls
+    F4                  skip an hour ahead
     Esc                 quit
 """
 
@@ -175,7 +176,7 @@ def main():
                                                 ABOVE_NORMAL_PRIORITY_CLASS)
 
     import pygame
-    from render3d import Canvas, Renderer3D
+    from render3d import DAY_LENGTH, Canvas, Renderer3D, clock
     # borderless fullscreen over the whole middle monitor: no display mode switch, and
     # it behaves with three monitors
     pygame.init()
@@ -240,7 +241,7 @@ def main():
         age = game_time - body.run.started if program else 0.0
         program_log = list(body.run.log)[-8:] if program else []
         return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log,
-                              game_time - npc_moved_at, npc_inv, drops.items, trails)
+                              game_time - npc_moved_at, npc_inv, drops.items, trails, clock(view.time_of_day))
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
@@ -423,6 +424,8 @@ def main():
                     show_grid = not show_grid
                 elif event.key == pygame.K_F3:
                     show_debug = not show_debug
+                elif event.key == pygame.K_F4:
+                    view.day_start += 1 / 24   # skip an hour ahead (to see dusk and night quickly)
                 elif event.key in (pygame.K_LCTRL, pygame.K_RCTRL) and not inv_ui.open and not rotating:
                     # hold Ctrl and move the mouse to turn the camera: the cursor hides and the
                     # mouse reports raw movement, so it never stops at the screen edge
@@ -504,6 +507,7 @@ def main():
         # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
         view.time = game_time
+        view.time_of_day = (view.day_start + game_time / DAY_LENGTH) % 1.0
         body.tick(dt, game_time)
         npc.physics(world, dt)
         if (npc.x, npc.y, npc.z) != npc_last_pos:
@@ -574,7 +578,7 @@ def main():
         chat.draw_bubbles(bubble_spots)
         fps = 1 / refresh if refresh else 0
         if show_debug:
-            hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
+            hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   {clock(view.time_of_day)}   camera {view.distance:.0f}   {fps:.0f} fps"
                      f"   drops {len(drops.items)}", now)
         chat.draw()
         inv_ui.draw(pygame.mouse.get_pos())

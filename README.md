@@ -30,7 +30,8 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
 | G | block edges (off by default) |
-| F3 | debug stats (position, fps) and the controls |
+| F3 | debug stats (position, time, fps) and the controls |
+| F4 | skip an hour ahead (a whole day and night takes 20 minutes) |
 | Esc | quit |
 
 ## Claude
