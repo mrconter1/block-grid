@@ -197,6 +197,74 @@ void main() {
 }
 """
 
+CRACK_VS = """
+#version 330
+uniform mat4 mvp;
+in vec3 in_pos;
+in vec2 in_uv;
+out vec2 v_uv;
+void main() {
+    gl_Position = mvp * vec4(in_pos, 1.0);
+    v_uv = in_uv;
+}
+"""
+
+CRACK_FS = """
+#version 330
+uniform sampler2D cracks;
+uniform float stage;        // 0..CRACK_STAGES-1
+uniform float stages;
+uniform float shade;        // extra darkening as the block weakens
+in vec2 v_uv;
+out vec4 f_color;
+void main() {
+    vec4 c = texture(cracks, vec2((v_uv.x + stage) / stages, v_uv.y));
+    f_color = vec4(0.0, 0.0, 0.0, max(c.a, shade));
+}
+"""
+
+CRACK_STAGES = 10
+CRACK_SIZE = 64
+
+
+def crack_atlas(seed=3):
+    """CRACK_STAGES crack pictures side by side (RGBA bytes): branching cracks that start
+    near the middle and grow outwards stage by stage, each stage keeping the earlier ones."""
+    import random
+
+    import pygame
+    rng = random.Random(seed)
+    n = CRACK_SIZE
+    cracks = []
+    for _ in range(7):
+        x, y = n / 2 + rng.uniform(-8, 8), n / 2 + rng.uniform(-8, 8)
+        angle = rng.uniform(0, 2 * math.pi)
+        pts = [(x, y)]
+        for _ in range(14):
+            angle += rng.uniform(-0.7, 0.7)
+            x, y = x + math.cos(angle) * rng.uniform(2.5, 4.5), y + math.sin(angle) * rng.uniform(2.5, 4.5)
+            pts.append((x, y))
+        cracks.append(pts)
+        if rng.random() < 0.6:   # a side branch from halfway
+            bx, by = pts[len(pts) // 2]
+            a2 = angle + rng.choice((-1, 1)) * rng.uniform(0.8, 1.4)
+            branch = [(bx, by)]
+            for _ in range(6):
+                a2 += rng.uniform(-0.5, 0.5)
+                bx, by = bx + math.cos(a2) * 3.5, by + math.sin(a2) * 3.5
+                branch.append((bx, by))
+            cracks.append(branch)
+    atlas = pygame.Surface((n * CRACK_STAGES, n), pygame.SRCALPHA)
+    for stage in range(CRACK_STAGES):
+        tile = pygame.Surface((n, n), pygame.SRCALPHA)
+        grow = (stage + 1) / CRACK_STAGES
+        for pts in cracks:
+            k = max(2, int(len(pts) * grow))
+            pygame.draw.lines(tile, (0, 0, 0, 215), False, pts[:k], 2)
+        atlas.blit(tile, (stage * n, 0))
+    return pygame.image.tobytes(atlas, "RGBA"), atlas.get_size()
+
+
 OVERLAY_VS = """
 #version 330
 in vec2 in_pos;
@@ -355,6 +423,10 @@ class Renderer3D:
         self.overlay_prog = self.ctx.program(vertex_shader=OVERLAY_VS, fragment_shader=OVERLAY_FS)
         self.shadow_prog = self.ctx.program(vertex_shader=SHADOW_VS, fragment_shader=SHADOW_FS)
         self.sky_prog = self.ctx.program(vertex_shader=SKY_VS, fragment_shader=SKY_FS)
+        self.crack_prog = self.ctx.program(vertex_shader=CRACK_VS, fragment_shader=CRACK_FS)
+        data, size = crack_atlas()
+        self.crack_tex = self.ctx.texture(size, 4, data)
+        self.crack_tex.filter = moderngl.LINEAR, moderngl.LINEAR
         self.shadow_tex = self.ctx.depth_texture((SHADOW_SIZE, SHADOW_SIZE))
         self.shadow_tex.compare_func = "<="
         self.shadow_tex.filter = moderngl.LINEAR, moderngl.LINEAR   # hardware 2x2 PCF on top of ours
@@ -755,21 +827,30 @@ class Renderer3D:
         ctx.screen.depth_mask = True
 
         if mining and mining[3] > 0:
-            # the block being broken darkens as it gets closer to breaking
+            # the block being broken cracks up stage by stage, and darkens a little
             mx_, my_, mz_, frac = mining
-            box = []
-            for normal, _corners in FACES:
-                face, _edges = self.hover_face(mx_, my_, mz_, normal, (0, 0, 0))
-                box += face
-            vbo = ctx.buffer(np.array(box, dtype=np.float32).tobytes())
-            vao = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f", "in_pos", "in_color")])
+            e = 0.013
+            verts = []
+            for normal, corners in FACES:
+                nx, ny, nz = normal
+                pts = [(mx_ + cx + nx * e, -(my_ + cy + ny * e), mz_ + cz + nz * e) for cx, cy, cz in corners]
+                uvs = [(0, 1), (1, 1), (1, 0), (0, 0)]
+                for i in (0, 1, 2, 0, 2, 3):
+                    verts.extend(pts[i])
+                    verts.extend(uvs[i])
+            vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes())
+            vao = ctx.vertex_array(self.crack_prog, [(vbo, "3f 2f", "in_pos", "in_uv")])
             ctx.enable(moderngl.DEPTH_TEST)
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
             ctx.depth_func = "<="
             ctx.screen.depth_mask = False
-            self.flat_prog["mvp"].write(mvp)
-            self.flat_prog["alpha"].value = 0.15 + 0.55 * frac
+            self.crack_prog["mvp"].write(mvp)
+            self.crack_prog["stage"].value = float(min(CRACK_STAGES - 1, int(frac * CRACK_STAGES)))
+            self.crack_prog["stages"].value = float(CRACK_STAGES)
+            self.crack_prog["shade"].value = 0.05 + 0.2 * frac
+            self.crack_tex.use(2)
+            self.crack_prog["cracks"].value = 2
             vao.render()
             vao.release()
             vbo.release()
