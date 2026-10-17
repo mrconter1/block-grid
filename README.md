@@ -57,6 +57,10 @@ Programs run on their own thread in lockstep with the game and only get axioms:
 | `use(x, y, z)` | use the selected item (bucket) on a cell |
 | `chest_items/chest_put/chest_take(x, y, z, ...)` | chests |
 
+## Animals
+
+Herds of cows graze and amble on the grass: they stand a while, wander off, hop up one-block steps and turn back from water. Claude sees the nearest ones in its status.
+
 ## Crafting
 
 planks x4 (1 log), sticks x4 (2 planks), crafting table (4 planks); at a crafting table: chest (8 planks), furnace (8 cobblestone), wooden pickaxe (3 planks + 2 sticks), stone pickaxe (3 cobblestone + 2 sticks), bucket (3 iron ingots); at a furnace: iron ingot (iron ore + coal). Pickaxes break stone and ores 2x/3x faster.

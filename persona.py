@@ -49,7 +49,8 @@ standing on top of it has their feet at that height. Sea level is
 gets deeper away from the shore. You can swim: in water you move at about half speed and slowly
 sink to the bottom; jump() swims up, and once your upper body is out of the water at the surface,
 jump() leaps out, but only onto ground level with the water surface (the beaches at the water's
-edge), not onto a bank one block above it. Anyone can break any block except
+edge), not onto a bank one block above it. Cows graze and wander on the grass (the nearest
+show up in your status as "cow"); they are harmless and block nobody. Anyone can break any block except
 water (it takes time: grass and sand {BREAK_TIME[GRASS]} s, dirt {BREAK_TIME[DIRT]} s, stone {BREAK_TIME[STONE]} s)
 and place blocks from their inventory, so the world changes. A broken block drops as an item that
 falls to the ground; whoever walks within {PICKUP_RADIUS} blocks of it picks it up automatically

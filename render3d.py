@@ -783,56 +783,77 @@ MODELS = {
 }
 
 
+ANIMALS = ("cow",)
 _MODEL_ARRAYS = {}
 _SIGNS = np.array([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]],
                   dtype=np.float64)
+# the 6 faces of a box as corner indices (two triangles each) and their outward normals
 _QUADS = np.array([(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
-_TRI = np.array([0, 1, 2, 0, 2, 3])
+_FACE_TRIS = _QUADS[:, [0, 1, 2, 0, 2, 3]].reshape(-1)                         # 36 corner indices
+_FACE_NORMALS = np.array([(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)], dtype=np.float64)
 
 
 def _model_arrays(style):
+    """Per style: every part's 36 triangle corners and normals in the model frame, plus its swing."""
     if style not in _MODEL_ARRAYS:
         parts = MODELS[style]
+        centres = np.array([p[0] for p in parts], dtype=np.float64)
+        sizes = np.array([p[1] for p in parts], dtype=np.float64)
+        corners = centres[:, None, :] + _SIGNS[None] * (sizes[:, None, :] / 2)       # [P, 8, 3]
         _MODEL_ARRAYS[style] = (
-            np.array([p[0] for p in parts], dtype=np.float64),
-            np.array([p[1] for p in parts], dtype=np.float64),
+            corners[:, _FACE_TRIS],                                                    # [P, 36, 3]
+            np.repeat(_FACE_NORMALS, 6, 0),                                            # [36, 3]
             [p[2] for p in parts],
             np.array([p[3] if p[3] is not None else 0.0 for p in parts]),
             np.array([p[4] if p[3] is not None else 0 for p in parts], dtype=np.float64))
     return _MODEL_ARRAYS[style]
 
 
+_PART_COLORS = {}
+
+
+def _part_colors(style, color, highlight):
+    """[parts, 3] colours (0..1) of a model in a character colour, cached."""
+    key = (style, color, highlight)
+    if key not in _PART_COLORS:
+        rgb = np.array([color if c == "main" else c for c in _model_arrays(style)[2]], dtype=np.float32)
+        if highlight:
+            rgb += (255 - rgb) * 0.45
+        _PART_COLORS[key] = rgb / 255.0
+    return _PART_COLORS[key]
+
+
+def models_vertices(chars, style, colors, highlights):
+    """World-format vertices (float32, flat) for several characters drawn as the same model, each
+    turned to face its .facing with limbs swinging by its stride. One numpy pass for all of them."""
+    pts, normals, cols, pivots, dirs = _model_arrays(style)
+    C, P = len(chars), len(pts)
+    facing = np.array([c.facing for c in chars])
+    swing = np.array([math.sin(c.stride * 3.2) * 0.65 * c.walking for c in chars])
+    pos = np.array([(c.x, c.y, c.z) for c in chars], dtype=np.float64)
+    # limb swing: rotate about the horizontal axis through the pivot (u, w plane)
+    a = swing[:, None] * dirs[None]                                                    # [C, P]
+    ca, sa = np.cos(a)[..., None], np.sin(a)[..., None]
+    u, v, w = pts[None, ..., 0], pts[None, ..., 1], pts[None, ..., 2] - pivots[None, :, None]
+    u2, w2 = u * ca - w * sa, pivots[None, :, None] + u * sa + w * ca
+    nu, nv, nw = normals[:, 0], normals[:, 1], normals[:, 2]
+    nu2, nw2 = nu * ca - nw * sa, nu * sa + nw * ca
+    # turn to face `facing`, then to GL axes (x, -y, z)
+    cf, sf = np.cos(facing)[:, None, None], np.sin(facing)[:, None, None]
+    wx = pos[:, 0, None, None] + u2 * cf + v * sf
+    wy = pos[:, 1, None, None] + u2 * sf - v * cf
+    nx, ny = nu2 * cf + nv * sf, nu2 * sf - nv * cf
+    shape = (C, P, 36)
+    out = np.empty(shape + (13,), dtype=np.float32)
+    out[..., 0], out[..., 1], out[..., 2] = wx, -wy, pos[:, 2, None, None] + w2
+    out[..., 3:6] = np.stack([_part_colors(style, tuple(colors[i]), bool(highlights[i])) for i in range(C)])[:, :, None, :]
+    out[..., 6], out[..., 7], out[..., 8] = nx, -ny, np.broadcast_to(nw2, shape)
+    out[..., 9:13] = (0.5, 0.5, 1.0, 0.0)
+    return out.reshape(-1)
+
+
 def model_vertices(char, style, color, highlight=False):
-    """World-format vertices (6 per face, float32 array) for a character drawn as its model,
-    turned to face char.facing, with limbs swinging by its stride. All parts at once in numpy."""
-    centres, sizes, cols, pivots, dirs = _model_arrays(style)
-    rgb = np.array([color if c == "main" else c for c in cols], dtype=np.float32)
-    if highlight:
-        rgb = rgb + (255 - rgb) * 0.45
-    rgb /= 255.0
-    local = centres[:, None, :] + _SIGNS[None] * (sizes[:, None, :] / 2)      # [parts, 8, 3]
-    swing = math.sin(char.stride * 3.2) * 0.65 * char.walking
-    a = (swing * dirs)[:, None]
-    u, w = local[..., 0].copy(), local[..., 2] - pivots[:, None]
-    swinging = dirs[:, None] != 0
-    local[..., 0] = np.where(swinging, u * np.cos(a) - w * np.sin(a), u)
-    local[..., 2] = np.where(swinging, pivots[:, None] + u * np.sin(a) + w * np.cos(a), local[..., 2])
-    f = char.facing
-    cf, sf = math.cos(f), math.sin(f)
-    wx = char.x + local[..., 0] * cf + local[..., 1] * sf
-    wy = char.y + local[..., 0] * sf - local[..., 1] * cf
-    pts = np.stack([wx, -wy, char.z + local[..., 2]], -1)                    # GL axes [parts, 8, 3]
-    quads = pts[:, _QUADS]                                                     # [parts, 6, 4, 3]
-    n = np.cross(quads[:, :, 1] - quads[:, :, 0], quads[:, :, 3] - quads[:, :, 0])
-    n /= np.linalg.norm(n, axis=-1, keepdims=True) + 1e-9
-    outward = ((quads[:, :, 0] + quads[:, :, 2]) / 2 - pts.mean(1)[:, None]) * n
-    n = np.where(outward.sum(-1, keepdims=True) < 0, -n, n)
-    verts = quads[:, :, _TRI]                                                  # [parts, 6, 6, 3]
-    P = len(centres)
-    col = np.broadcast_to(rgb[:, None, None, :], (P, 6, 6, 3))
-    nor = np.broadcast_to(n[:, :, None, :], (P, 6, 6, 3))
-    extra = np.broadcast_to(np.array([0.5, 0.5, 1.0, 0.0]), (P, 6, 6, 4))
-    return np.concatenate([verts, col, nor, extra], -1).astype(np.float32).reshape(-1)
+    return models_vertices([char], style, [color], [highlight])
 
 
 class Renderer3D:
@@ -1069,6 +1090,8 @@ class Renderer3D:
         right = (math.sin(self.yaw), -math.cos(self.yaw))
         return forward, right
 
+    _model_cache = {}
+
     def set_camera(self, x, y, z):
         target = np.array([x, -y, z], dtype=np.float64)
         self.sky = sky_state(self.time_of_day)
@@ -1262,8 +1285,28 @@ class Renderer3D:
         light_mvp = self.light_mvp.T.astype(np.float32).tobytes()
 
         verts = []
+        # a character that has not moved keeps last frame's mesh; the rest are built per style in one go
+        # people (not animals) come first in the buffer: only they get silhouettes behind terrain
+        characters = sorted(characters, key=lambda c: (c[3] if len(c) > 3 else "human") in ANIMALS)
+        people = sum(1 for c in characters if (c[3] if len(c) > 3 else "human") not in ANIMALS)
+        by_style, cache, fresh = {}, self._model_cache, {}
         for char, color, highlight, *style in characters:
-            verts.append(model_vertices(char, style[0] if style else "human", color, highlight))
+            style = style[0] if style else "human"
+            key = (char.x, char.y, char.z, char.facing, char.stride, char.walking, color, highlight, style)
+            hit = cache.get(id(char))
+            if hit is not None and hit[0] == key:
+                fresh[id(char)] = hit
+            else:
+                by_style.setdefault(style, []).append((char, color, highlight, key))
+        for style, group in by_style.items():
+            chars, colors, lits, keys = zip(*group)
+            built = models_vertices(chars, style, colors, lits).reshape(len(chars), -1)
+            for char, key, mesh in zip(chars, keys, built):
+                fresh[id(char)] = (key, mesh)
+        self._model_cache = fresh
+        meshes = [fresh[id(c[0])][1] for c in characters]
+        verts = meshes[:]
+        people_verts = sum(len(m) for m in meshes[:people]) // 13
         for i, item in enumerate(drops):   # blocks on the ground: small cubes that bob
             bob = 0.08 + 0.05 * math.sin(self.time * 3.0 + i * 1.7)
             verts.append(np.array(self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, COLORS[item.kind]),
@@ -1364,7 +1407,8 @@ class Renderer3D:
             ctx.screen.depth_mask = False
             self.flat_prog["mvp"].write(mvp)
             self.flat_prog["alpha"].value = 0.35
-            sil.render()
+            if people_verts:
+                sil.render(vertices=people_verts)
             ctx.depth_func = "<"
             ctx.screen.depth_mask = True
             sil.release()

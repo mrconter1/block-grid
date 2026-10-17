@@ -715,7 +715,7 @@ def main():
 
         mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
         near_cows = [(c, COW_COLOR, False, "cow") for c in cows
-                     if (c.x - player.x) ** 2 + (c.y - player.y) ** 2 < 110 ** 2]
+                     if (c.x - player.x) ** 2 + (c.y - player.y) ** 2 < 80 ** 2]
         view.frame([(player, PLAYER_COLOR, False, "human"), (npc, NPC_COLOR, hovering, "robot")] + near_cows,
                    show_grid, canvas, hover,
                    drops=drops.items, mining=mining)

@@ -354,6 +354,8 @@ class Character:
     def physics(self, world, dt):
         self._world = world
         self.walking *= 0.9   # moves keep it up; standing still lets the limbs settle
+        if self.walking < 0.01:
+            self.walking = 0.0
         self.in_water = self.water_at(world, 0.4)
         floor = self.floor(world)
         if self.z < floor:          # something appeared at our feet; stand on it
