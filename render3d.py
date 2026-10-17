@@ -130,6 +130,9 @@ uniform float fog_start;
 uniform float fog_end;
 uniform float water;
 uniform float sea_level;
+uniform float clip_z;       // the reflection pass draws only what is above the water
+uniform sampler2D reflection;
+uniform vec2 screen;
 uniform sampler2DShadow shadow_map;
 in vec3 v_color;
 in vec3 v_normal;
@@ -154,6 +157,7 @@ vec3 aces(vec3 x) {
 }
 
 void main() {
+    if (v_pos.z < clip_z) discard;
     vec3 n = normalize(v_normal);
     vec3 albedo = pow(v_color, vec3(2.2));                // colours and AO into linear light
     float ndl = max(dot(n, sun), 0.0);
@@ -167,10 +171,11 @@ void main() {
         color *= exp(-depth * vec3(0.55, 0.28, 0.18));
     }
     float alpha = 1.0;
+    float fresnel = 0.0;
     if (water > 0.5) {
         // see-through at your feet, more mirror-like towards the horizon, and sun glints
         vec3 v = normalize(eye - v_pos);
-        float fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+        fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
         vec3 deep = vec3(0.010, 0.050, 0.110);              // the colour water takes on with depth
         color = mix(deep, color, 0.25);
         vec3 sky = pow(sky_horizon, vec3(2.2)) * 1.2;
@@ -185,6 +190,14 @@ void main() {
     float ey = min(v_uv.y, 1.0 - v_uv.y) / max(w.y, 1e-5);
     color *= 1.0 - 0.25 * (1.0 - clamp(min(ex, ey), 0.0, 1.0)) * grid;
     color = pow(color, vec3(1.0 / 2.2));
+    if (water > 0.5) {
+        // a mirror image of the world above, rippled by the waves
+        vec2 uv = gl_FragCoord.xy / screen + n.xy * 0.035;
+        vec3 mirrored = texture(reflection, uv).rgb;
+        float amount = 0.14 + 0.46 * fresnel;
+        color = mix(color, mirrored, amount);
+        alpha = max(alpha, amount);
+    }
     float haze = smoothstep(fog_start, fog_end, distance(v_pos.xy, focus.xy));
     f_color = vec4(mix(color, sky_horizon, haze), mix(alpha, 1.0, haze));
 }
@@ -609,6 +622,7 @@ class Renderer3D:
         self.shadow_tex.filter = moderngl.LINEAR, moderngl.LINEAR   # hardware 2x2 PCF on top of ours
         self.shadow_fbo = self.ctx.framebuffer(depth_attachment=self.shadow_tex)
         self.light_mvp = np.identity(4)
+        self.refl_fbo = None
         quad = np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype=np.float32)
         quad_buf = self.ctx.buffer(quad)
         self.overlay_vao = self.ctx.vertex_array(self.overlay_prog, [(quad_buf, "2f", "in_pos")])
@@ -634,6 +648,19 @@ class Renderer3D:
     def resize(self, size):
         self.size = size
         self.ctx.viewport = (0, 0, size[0], size[1])
+        self.make_reflection_target()
+
+    def make_reflection_target(self):
+        """Half-resolution colour and depth target for the mirror image in the water."""
+        if self.refl_fbo:
+            for res in (self.refl_fbo, self.refl_tex, self.refl_depth):
+                res.release()
+        size = (max(1, self.size[0] // 2), max(1, self.size[1] // 2))
+        self.refl_tex = self.ctx.texture(size, 3)
+        self.refl_tex.filter = moderngl.LINEAR, moderngl.LINEAR
+        self.refl_tex.repeat_x = self.refl_tex.repeat_y = False
+        self.refl_depth = self.ctx.depth_renderbuffer(size)
+        self.refl_fbo = self.ctx.framebuffer([self.refl_tex], self.refl_depth)
 
     def build_chunk(self, cx, cy):
         w = self.world
@@ -917,6 +944,18 @@ class Renderer3D:
                 out.extend((0.5, 0.5))
         return out
 
+    def draw_sky(self, inv_vp, eye):
+        sky, sp = self.sky, self.sky_prog
+        sp["inv_vp"].write(inv_vp.T.astype(np.float32).tobytes())
+        sp["eye"].value = tuple(eye)
+        sp["zenith"].value = sky["zenith"]
+        sp["horizon"].value = sky["horizon"]
+        sp["sun_dir"].value = tuple(sky["sun"])
+        sp["moon_dir"].value = tuple(sky["moon"])
+        sp["stars"].value = sky["stars"]
+        sp["angle"].value = sky["angle"]
+        self.sky_vao.render(moderngl.TRIANGLE_STRIP)
+
     def cloud_offsets(self):
         """Where to draw the repeating cloud tile so it covers the area around the player,
         drifting with the wind."""
@@ -967,41 +1006,59 @@ class Renderer3D:
             sv.render()
             sv.release()
 
-        # 2. the screen: sky, then world and characters lit by sun and sky
-        ctx.screen.use()
-        ctx.viewport = (0, 0, self.size[0], self.size[1])
         sky = self.sky
-        ctx.clear(*sky["horizon"], depth=1.0)
-        ctx.disable(moderngl.DEPTH_TEST)
-        sp = self.sky_prog
-        sp["inv_vp"].write(np.linalg.inv(self.mvp).T.astype(np.float32).tobytes())
-        sp["eye"].value = tuple(self.eye)
-        sp["zenith"].value = sky["zenith"]
-        sp["horizon"].value = sky["horizon"]
-        sp["sun_dir"].value = tuple(sky["sun"])
-        sp["moon_dir"].value = tuple(sky["moon"])
-        sp["stars"].value = sky["stars"]
-        sp["angle"].value = sky["angle"]
-        self.sky_vao.render(moderngl.TRIANGLE_STRIP)
-        ctx.enable(moderngl.DEPTH_TEST)
         prog = self.world_prog
-        prog["mvp"].write(mvp)
         prog["light_mvp"].write(light_mvp)
         prog["sun"].value = tuple(sky["light_dir"])
         prog["sun_color"].value = sky["sun_color"]
         prog["sky_up"].value = sky["sky_up"]
         prog["sky_down"].value = sky["sky_down"]
-        prog["eye"].value = tuple(self.eye)
         prog["focus"].value = tuple(self.focus)
         prog["sky_horizon"].value = sky["horizon"]
         prog["fog_start"].value = FOG_START
         prog["fog_end"].value = FOG_END
-        prog["grid"].value = 1.0 if show_grid else 0.0
-        self.shadow_tex.use(1)
-        prog["shadow_map"].value = 1
         prog["water"].value = 0.0
         prog["time"].value = self.time
         prog["sea_level"].value = float(SEA_LEVEL)
+        prog["grid"].value = 0.0
+        self.shadow_tex.use(1)
+        prog["shadow_map"].value = 1
+
+        # 2. the mirror image for the water: the world above the surface, flipped about it
+        if self.refl_fbo is None:
+            self.make_reflection_target()
+        surface = SEA_LEVEL - 0.12
+        mirror = np.identity(4)
+        mirror[2, 2], mirror[2, 3] = -1.0, 2 * surface
+        mvp_r = self.mvp @ mirror
+        eye_r = (self.eye[0], self.eye[1], 2 * surface - self.eye[2])
+        self.refl_fbo.use()
+        self.refl_fbo.clear(*sky["horizon"], depth=1.0)
+        ctx.disable(moderngl.DEPTH_TEST)
+        ctx.disable(moderngl.BLEND)
+        self.draw_sky(np.linalg.inv(mvp_r), eye_r)
+        ctx.enable(moderngl.DEPTH_TEST)
+        prog["mvp"].write(mvp_r.T.astype(np.float32).tobytes())
+        prog["eye"].value = eye_r
+        prog["clip_z"].value = surface
+        for res in self.chunks.values():
+            if res[0]:
+                res[0].render()
+        prog["clip_z"].value = -1000.0
+
+        # 3. the screen: sky, then world and characters lit by sun and sky
+        ctx.screen.use()
+        ctx.viewport = (0, 0, self.size[0], self.size[1])
+        ctx.clear(*sky["horizon"], depth=1.0)
+        ctx.disable(moderngl.DEPTH_TEST)
+        self.draw_sky(np.linalg.inv(self.mvp), tuple(self.eye))
+        ctx.enable(moderngl.DEPTH_TEST)
+        prog["mvp"].write(mvp)
+        self.refl_tex.use(3)
+        prog["reflection"].value = 3
+        prog["screen"].value = (float(self.size[0]), float(self.size[1]))
+        prog["eye"].value = tuple(self.eye)
+        prog["grid"].value = 1.0 if show_grid else 0.0
         for res in self.chunks.values():
             if res[0]:
                 res[0].render()
