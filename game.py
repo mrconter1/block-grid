@@ -9,8 +9,10 @@ Controls:
     Mouse wheel         zoom
     Right mouse drag    rotate the camera
     Hover a block       see what it is
-    Left click stone    pick it up
-    Right click         place stone against the face you point at
+    Hold left click     break the block (drops are picked up by walking near)
+    Right click         place the selected block against the face you point at
+    1-9 / click slot    select a slot in the item bar
+    E                   inventory
     T / Enter           open the chat (Enter send, Esc cancel)
     Click Claude        open the chat
     G                   toggle grid lines
@@ -29,6 +31,8 @@ import persona
 from body import Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
+from inventory_ui import InventoryUI
+from items import BREAK_TIME, Breaker, Drops, Inventory, breakable
 from llm import DEFAULT_MODEL, load_env
 from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
@@ -136,7 +140,7 @@ class Hud:
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.font = pygame.font.SysFont("consolas", 18)
         self.help = self.Texture.from_surface(canvas, self.font.render(
-            "WASD walk  Shift run  Space jump  right-drag rotate  wheel zoom  click stone  T chat  Esc quit",
+            "WASD walk  Space jump  hold left break  right click place  1-9 slot  E inventory  right-drag rotate  T chat",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
@@ -239,7 +243,11 @@ def main():
     show_debug = False  # F3: position, fps and the controls
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
-    stones = 0  # blocks of stone the player is carrying
+    player_inv, npc_inv = Inventory(), Inventory()
+    breaker = Breaker()            # the block the player is holding the left button on
+    drops = Drops()                # blocks lying in the world
+    inv_ui = InventoryUI(pygame, canvas, player_inv)
+    breaking = False               # left button held over the world
     # right mouse button: a drag rotates the camera, a click (barely moving) places a block
     rotating, rotate_from, rotate_drag = False, (0, 0), 0
 
@@ -257,30 +265,26 @@ def main():
                        and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in (player, npc))
 
     def block_actions(hit):
-        """What the mouse buttons would do to the pointed-at block face:
-        (pick: bool, place_cell: (x, y, z) | None, hint)."""
+        """What the mouse would do to the pointed-at block face:
+        (can_break: bool, place_cell: (x, y, z) | None, hint)."""
         (x, y, z), (nx, ny, nz) = hit
         if not within_reach(x, y, z):
             return False, None, "too far"
-        pick = world.voxels[y, x, z] == STONE
+        kind = int(world.voxels[y, x, z])
+        can_break = breakable(kind)
         cell = (x + nx, y + ny, z + nz)
-        place = cell if stones and cell_free(*cell) else None
-        hints = (["left click: pick up"] if pick else []) + \
-                ([f"right click: place stone ({stones} left)"] if place else [])
-        return pick, place, "   ".join(hints)
+        selected = player_inv.selected_kind
+        place = cell if selected is not None and cell_free(*cell) else None
+        hints = ([f"hold left: break ({BREAK_TIME[kind]:.1f} s)"] if can_break else []) + \
+                ([f"right click: place {TILE_NAMES[selected]}"] if place else [])
+        return can_break, place, "   ".join(hints)
 
-    def use_block(hit, button):
-        nonlocal stones
-        pick, place, _ = block_actions(hit)
-        if button == 1 and pick:
-            (x, y, z), _n = hit
-            world.set_block(x, y, z, AIR)
-            stones += 1
-            log.info("picked up stone at (%d, %d, %d), carrying %d", x, y, z, stones)
-        elif button == 3 and place:
-            world.set_block(*place, STONE)
-            stones -= 1
-            log.info("placed stone at %s, carrying %d", place, stones)
+    def place_block(hit):
+        _can_break, place, _ = block_actions(hit)
+        if place:
+            kind = player_inv.take_selected()
+            world.set_block(*place, kind)
+            log.info("placed %s at %s", TILE_NAMES[kind], place)
 
     def mouse_on(char, mx, my):
         box = view.screen_box(char)
@@ -332,7 +336,15 @@ def main():
                     continue
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    running = False
+                    if inv_ui.open:
+                        inv_ui.toggle()
+                    else:
+                        running = False
+                elif event.key == pygame.K_e:
+                    inv_ui.toggle()
+                    breaking = False
+                elif pygame.K_1 <= event.key <= pygame.K_9:
+                    player_inv.selected = event.key - pygame.K_1
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
                 elif event.key == pygame.K_F3:
@@ -348,19 +360,22 @@ def main():
                 rotating = False
                 pygame.mouse.set_relative_mode(False)
                 pygame.mouse.set_pos(rotate_from)  # the cursor comes back where it was
-                if rotate_drag < 6:  # hardly moved: that was a click, not a drag
+                if rotate_drag < 6 and not inv_ui.open:  # hardly moved: a click, not a drag
                     hit = view.pick_block(*rotate_from)
                     if hit:
-                        use_block(hit, 3)
+                        place_block(hit)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
-                if mouse_on(npc, mx, my):
+                if inv_ui.click(event.pos):
+                    pass                      # the item bar or the inventory panel took it
+                elif mouse_on(npc, mx, my):
                     chat.open()
                 else:
-                    hit = view.pick_block(mx, my)
-                    if hit:
-                        use_block(hit, 1)
+                    breaking = True           # hold to break the block under the mouse
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                breaking = False
+                breaker.reset()
             elif event.type == pygame.MOUSEWHEEL:
                 view.zoom(event.y)
             elif event.type == pygame.MOUSEMOTION:
@@ -374,7 +389,7 @@ def main():
 
         chat.end_frame()
 
-        if not chat.is_open:
+        if not chat.is_open and not inv_ui.open:
             keys = pygame.key.get_pressed()
             dx = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - (keys[pygame.K_a] or keys[pygame.K_LEFT])
             dy = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - (keys[pygame.K_w] or keys[pygame.K_UP])
@@ -391,6 +406,18 @@ def main():
                 norm = (dx * dx + dy * dy) ** 0.5
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
         player.physics(world, dt)
+        # breaking: progress builds while the left button stays on the same block
+        if breaking and not inv_ui.open and not rotating:
+            hit = view.pick_block(*pygame.mouse.get_pos())
+            if hit and within_reach(*hit[0]):
+                kind = breaker.hold(world, hit[0], dt)
+                if kind:
+                    drops.spawn(kind, *hit[0])
+                    log.info("broke %s at %s", TILE_NAMES[kind], hit[0])
+            else:
+                breaker.reset()
+        for inv, kind in drops.update(world, dt, [(player, player_inv, None), (npc, npc_inv, None)]):
+            log.info("%s picked up %s", PLAYER_NAME if inv is player_inv else NPC_NAME, TILE_NAMES[kind])
         # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
         view.time = game_time
@@ -433,14 +460,14 @@ def main():
         # UI: everything 2D goes on the canvas, which the renderer draws over the 3D
         canvas.clear_canvas()
         hover = None
-        hover_alpha = 0.0 if not mouse_inside or hovering or rotating else \
+        hover_alpha = 0.0 if not mouse_inside or hovering or rotating or inv_ui.open else \
             max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
         if hover_alpha > 0:
             hit = view.pick_block(mx, my)
             if hit:
                 (hx, hy, hz), normal = hit
-                pick, place, hint = block_actions(hit)
-                color = (120, 255, 140) if pick or place else (150, 150, 150) if hint == "too far" \
+                can_break, place, hint = block_actions(hit)
+                color = (120, 255, 140) if can_break or place else (150, 150, 150) if hint == "too far" \
                     else (255, 255, 255)
                 hover = (hx, hy, hz, normal, color, hover_alpha)
                 labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
@@ -459,10 +486,13 @@ def main():
         fps = 1 / refresh if refresh else 0
         if show_debug:
             hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
-                     f"   stone x{stones}", now)
+                     f"   drops {len(drops.items)}", now)
         chat.draw()
+        inv_ui.draw(pygame.mouse.get_pos())
 
-        view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover)
+        mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
+        view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover,
+                   drops=drops.items, mining=mining)
         work = time.perf_counter() - now
         pygame.display.flip()
 

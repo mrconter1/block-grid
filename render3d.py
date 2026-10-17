@@ -18,6 +18,7 @@ import math
 import moderngl
 import numpy as np
 
+from items import ITEM_SIZE
 from world import AIR, BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, SEA_LEVEL, TILE_COLORS, WATER
 
 CHUNK = 32
@@ -648,7 +649,7 @@ class Renderer3D:
                 out.extend((0.5, 0.5))
         return out
 
-    def frame(self, characters, show_grid, canvas, hover=None):
+    def frame(self, characters, show_grid, canvas, hover=None, drops=(), mining=None):
         """characters: [(character, (r, g, b), highlight)]; hover: (x, y, z, normal, color, alpha)
         of the block face under the mouse, or None. Draws world, characters, hover and UI."""
         self.sync_world()
@@ -661,6 +662,9 @@ class Renderer3D:
             if highlight:  # lighter, as if lit up
                 color = tuple(int(c + (255 - c) * 0.45) for c in color)
             verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
+        for i, item in enumerate(drops):   # blocks on the ground: small cubes that bob
+            bob = 0.08 + 0.05 * math.sin(self.time * 3.0 + i * 1.7)
+            verts += self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, TILE_COLORS[item.kind])
         char_vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes()) if verts else None
 
         # 1. shadow map: the depth of everything as the sun sees it
@@ -735,6 +739,28 @@ class Renderer3D:
                 res[4].render()
         prog["water"].value = 0.0
         ctx.screen.depth_mask = True
+
+        if mining and mining[3] > 0:
+            # the block being broken darkens as it gets closer to breaking
+            mx_, my_, mz_, frac = mining
+            box = []
+            for normal, _corners in FACES:
+                face, _edges = self.hover_face(mx_, my_, mz_, normal, (0, 0, 0))
+                box += face
+            vbo = ctx.buffer(np.array(box, dtype=np.float32).tobytes())
+            vao = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f", "in_pos", "in_color")])
+            ctx.enable(moderngl.DEPTH_TEST)
+            ctx.enable(moderngl.BLEND)
+            ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+            ctx.depth_func = "<="
+            ctx.screen.depth_mask = False
+            self.flat_prog["mvp"].write(mvp)
+            self.flat_prog["alpha"].value = 0.15 + 0.55 * frac
+            vao.render()
+            vao.release()
+            vbo.release()
+            ctx.screen.depth_mask = True
+            ctx.depth_func = "<"
 
         if hover:
             # the face under the mouse lights up: a tint over it, plus its outline

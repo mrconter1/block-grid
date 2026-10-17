@@ -22,8 +22,10 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | Mouse wheel | camera distance (zoom) |
 | Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
 | Hover a block | its type, coordinates and height |
-| Left click stone | pick it up |
-| Right click | place stone against the face you point at (a right drag rotates instead) |
+| Hold left click | break the block you point at (stone 1.5 s, dirt 0.6 s, grass/sand 0.5 s; not water). It drops, and you pick it up by walking near |
+| Right click | place the selected block against the face you point at (a right drag rotates instead) |
+| 1-9 / click a slot | select a slot in the item bar (bottom middle) |
+| E | inventory: click a stack to pick it up, click a slot to put it down or swap |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
 | Click Claude | open the chat |
 | G | block edges (off by default) |
