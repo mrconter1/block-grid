@@ -35,10 +35,10 @@ from body import VIEW_RADIUS, Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from inventory_ui import InventoryUI
-from items import BREAK_TIME, HOTBAR, Breaker, Drops, Inventory, breakable
+from items import BREAK_TIME, HOTBAR, Breaker, Drops, Inventory, breakable, drop_of
 from llm import DEFAULT_MODEL, load_env
 from ui import S, font
-from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
+from world import (AIR, PLANTS, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
@@ -286,7 +286,8 @@ def main():
             return 0.0
         kind = npc_breaker.hold(world, cell, dt)
         if kind:
-            drops.spawn(kind, x, y, z)
+            if drop_of(kind):
+                drops.spawn(drop_of(kind), x, y, z)
             log.info("%s broke %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
             return TILE_NAMES[kind]
         return round(npc_breaker.fraction(world), 3)
@@ -333,7 +334,7 @@ def main():
 
     def cell_free(x, y, z):
         """Can a block go into cell (x, y, z)? Air or water, inside the world, nobody in it."""
-        if not world.inside(x, y) or not 0 <= z < MAX_HEIGHT or world.voxels[y, x, z] not in (AIR, WATER):
+        if not world.inside(x, y) or not 0 <= z < MAX_HEIGHT or world.voxels[y, x, z] not in (AIR, WATER, *PLANTS):
             return False
         half = CHAR_SIZE / 2
         return not any(c.x + half > x and c.x - half < x + 1 and c.y + half > y and c.y - half < y + 1
@@ -498,7 +499,8 @@ def main():
             if hit and within_reach(*hit[0]):
                 kind = breaker.hold(world, hit[0], dt)
                 if kind:
-                    drops.spawn(kind, *hit[0])
+                    if drop_of(kind):
+                        drops.spawn(drop_of(kind), *hit[0])
                     log.info("broke %s at %s", TILE_NAMES[kind], hit[0])
             else:
                 breaker.reset()

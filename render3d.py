@@ -19,7 +19,8 @@ import moderngl
 import numpy as np
 
 from items import ITEM_SIZE
-from world import AIR, BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, SEA_LEVEL, TILE_COLORS, WATER
+from world import (AIR, BLOCK_TYPES, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, OPAQUE, PLANTS, SEA_LEVEL,
+                   TILE_COLORS, WATER)
 
 CHUNK = 32
 PITCH_MIN, PITCH_MAX = math.radians(2), math.radians(89)
@@ -80,7 +81,10 @@ def clock(time_of_day):
     minutes = int(((time_of_day * 24 + 6) % 24) * 60)
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 FOG_START, FOG_END = 95.0, 190.0                                   # blocks from the player
-VERTEX_FORMAT = "3f 3f 3f 2f"   # position, colour (albedo x AO), normal, uv
+VERTEX_FORMAT = "3f 3f 3f 2f 1f 1f"   # position, colour, normal, uv, ambient occlusion, material
+VERTEX_NAMES = ("in_pos", "in_color", "in_normal", "in_uv", "in_ao", "in_material")
+POS_ONLY = "3f 3x4 3x4 2x4 1x4 1x4"       # the same vertices, position only (shadow pass)
+POS_COLOR = "3f 3f 3x4 2x4 1x4 1x4"       # position and colour (silhouettes)
 
 WORLD_VS = """
 #version 330
@@ -92,13 +96,19 @@ in vec3 in_pos;
 in vec3 in_color;
 in vec3 in_normal;
 in vec2 in_uv;
+in float in_ao;
+in float in_material;
 out vec3 v_color;
 out vec3 v_normal;
 out vec2 v_uv;
 out vec4 v_light;
 out vec3 v_pos;
+out float v_ao;
+flat out int v_material;
 void main() {
     vec3 pos = in_pos;
+    v_ao = in_ao;
+    v_material = int(in_material + 0.5);
     vec3 normal = in_normal;
     if (water > 0.5 && in_normal.z > 0.5) {
         // gentle waves: a few crossing swells, and a normal that leans with them
@@ -131,6 +141,7 @@ uniform float fog_end;
 uniform float water;
 uniform float sea_level;
 uniform float clip_z;       // the reflection pass draws only what is above the water
+uniform float detail_dist;  // surface patterns only this close (0: none, for the cheap reflection pass)
 uniform sampler2D reflection;
 uniform vec2 screen;
 uniform sampler2DShadow shadow_map;
@@ -139,17 +150,122 @@ in vec3 v_normal;
 in vec2 v_uv;
 in vec4 v_light;
 in vec3 v_pos;
+in float v_ao;
+flat in int v_material;
 out vec4 f_color;
+
+float hash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// a block's look: 16x16 "pixels" per face, like a hand-drawn texture, made up from hashes.
+// Returns the albedo (display colour); alpha < 0.5 means a hole (plants).
+vec4 surface(int m, vec3 base, vec2 uv, vec3 cell, vec3 n) {
+    vec2 px = floor(uv * 16.0);
+    float face = n.z > 0.5 ? 1.0 : n.z < -0.5 ? 2.0 : abs(n.x) > 0.5 ? 3.0 : 4.0;
+    float h = hash3(cell * 17.0 + vec3(px, face * 31.0));
+    float h2 = hash3(cell * 5.0 + vec3(floor(px / 2.0), face * 7.0));
+    bool top = n.z > 0.5, side = abs(n.z) < 0.5;
+    vec3 stone = vec3(0.46, 0.46, 0.49) * (0.82 + 0.3 * h2 + 0.08 * h);
+    if (m == 1) {                                                   // grass block
+        vec3 grass = base * (0.84 + 0.3 * h);
+        if (top) return vec4(grass, 1.0);
+        vec3 dirt = vec3(0.525, 0.376, 0.243) * (0.82 + 0.34 * h);
+        float edge = 0.80 - 0.10 * hash3(cell + vec3(px.x, 0.0, face));
+        return vec4(uv.y > edge ? grass : dirt, 1.0);
+    }
+    if (m == 2) return vec4(base * (h < 0.07 ? 0.6 : 0.82 + 0.34 * h), 1.0);       // dirt
+    if (m == 3) return vec4(base * (0.92 + 0.15 * h), 1.0);                          // sand
+    if (m == 5) return vec4(stone, 1.0);                                             // stone
+    if (m == 6) {                                                                    // log
+        if (!side) {
+            float d = length(uv - 0.5);
+            if (d > 0.43) return vec4(vec3(0.36, 0.27, 0.17) * (0.8 + 0.3 * h), 1.0);
+            float ring = fract(d * 7.0);
+            return vec4(mix(vec3(0.70, 0.55, 0.34), vec3(0.55, 0.42, 0.25), step(0.75, ring)) * (0.92 + 0.12 * h), 1.0);
+        }
+        float streak = hash3(cell + vec3(px.x, 3.0, face));
+        return vec4(vec3(0.40, 0.31, 0.19) * (0.7 + 0.45 * streak) * (0.9 + 0.15 * h), 1.0);
+    }
+    if (m == 7) return vec4(base * (h < 0.12 ? 0.45 : 0.62 + 0.6 * h), 1.0);      // leaves
+    if (m == 8 || m == 9) {                                                        // ores
+        float blob = hash3(cell * 3.0 + vec3(floor(px / 3.0), face));
+        float speck = step(0.78, blob) * step(0.35, h);
+        vec3 ore = m == 8 ? vec3(0.08, 0.08, 0.09) : vec3(0.82, 0.62, 0.46);
+        return vec4(mix(stone, ore, speck), 1.0);
+    }
+    if (m == 10) {                                                                 // gravel
+        vec3 c = mix(vec3(0.50, 0.48, 0.46), vec3(0.42, 0.37, 0.33), step(0.5, h2));
+        return vec4(c * (0.75 + 0.45 * h), 1.0);
+    }
+    if (m == 11 || m == 12 || m == 13) {                                           // planks and wooden things
+        float rows = uv.y * 4.0;
+        float row = floor(rows);
+        float seam = step(fract(rows), 0.07);
+        float joint = step(abs(fract(uv.x + hash3(cell + vec3(row, 9.0, face)) * 0.7) - 0.5), 0.02);
+        float grain = hash3(cell + vec3(floor(uv.x * 16.0), row, face));
+        vec3 wood = (m == 13 ? vec3(0.63, 0.45, 0.24) : vec3(0.69, 0.55, 0.35)) * (0.86 + 0.2 * grain);
+        vec3 c = mix(wood, wood * 0.55, max(seam, joint));
+        if (m == 12 && top) {                                                      // crafting table: a 3x3 grid
+            vec2 g = fract(uv * 3.0);
+            float line = step(min(g.x, g.y), 0.08) + step(0.86, max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0 - 0.86 + 0.86);
+            c = mix(c, vec3(0.30, 0.20, 0.10), clamp(step(min(g.x, g.y), 0.08), 0.0, 1.0));
+        }
+        if (m == 12 && side && uv.y > 0.5 && uv.y < 0.8 && abs(uv.x - 0.5) < 0.3)
+            c = mix(c, vec3(0.32, 0.30, 0.30), step(0.5, hash3(cell + vec3(px, face))));    // tools on the side
+        if (m == 13 && side) {                                                     // chest: a dark band and a latch
+            if (uv.y > 0.56 && uv.y < 0.63) c = vec3(0.22, 0.15, 0.08);
+            if (abs(uv.x - 0.5) < 0.07 && uv.y > 0.48 && uv.y < 0.66) c = vec3(0.75, 0.72, 0.62);
+        }
+        return vec4(c, 1.0);
+    }
+    if (m == 14 || m == 19) {                                                      // cobblestone (and the furnace)
+        vec2 q = uv * 4.0;
+        vec2 cellq = floor(q);
+        float best = 9.0;
+        vec2 id = vec2(0.0);
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+                vec2 c = cellq + vec2(x, y);
+                vec2 pt = c + vec2(hash3(cell + vec3(c, face)), hash3(cell + vec3(c.yx, face + 3.0))) * 0.8 + 0.1;
+                float d = distance(q, pt);
+                if (d < best) { best = d; id = c; }
+            }
+        float shade = 0.75 + 0.35 * hash3(cell + vec3(id, face + 5.0));
+        vec3 c = vec3(0.45, 0.45, 0.47) * shade * (best > 0.62 ? 0.55 : 1.0);
+        if (m == 14 && side && abs(uv.x - 0.5) < 0.22 && uv.y > 0.15 && uv.y < 0.45) c = vec3(0.08, 0.06, 0.05);
+        return vec4(c, 1.0);
+    }
+    if (m == 18) return vec4(base * (0.94 + 0.06 * h), 1.0);                       // snow
+    if (m == 15) {                                                                 // tall grass: blades
+        float blade = hash3(vec3(px.x, cell.x, cell.y));
+        float tall = 0.35 + 0.6 * blade;
+        if (uv.y > tall || hash3(vec3(px.x, 7.0, cell.z)) < 0.35) return vec4(0.0);
+        return vec4(base * (0.7 + 0.5 * uv.y) * (0.9 + 0.2 * h), 1.0);
+    }
+    if (m == 16 || m == 17) {                                                      // flowers: stem and petals
+        vec2 c = uv - vec2(0.5, 0.72);
+        if (length(c * vec2(1.0, 1.15)) < 0.17) return vec4(base * (0.85 + 0.25 * h), 1.0);
+        if (length(c) < 0.05) return vec4(0.95, 0.85, 0.30, 1.0);
+        if (abs(uv.x - 0.5) < 0.04 && uv.y < 0.62) return vec4(0.25, 0.55, 0.20, 1.0);
+        return vec4(0.0);
+    }
+    return vec4(base, 1.0);
+}
 
 float sun_visible() {
     vec3 p = v_light.xyz / v_light.w * 0.5 + 0.5;
     if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
-    float lit = 0.0;
+    if (detail_dist <= 0.0) return texture(shadow_map, vec3(p.xy, p.z - 0.0004));
+    // four taps, each filtered 2x2 by the hardware: soft edges at a quarter of a 3x3 kernel's cost
     vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++)
-            lit += texture(shadow_map, vec3(p.xy + vec2(x, y) * texel, p.z - 0.0004));
-    return lit / 9.0;
+    float lit = 0.0;
+    for (int x = 0; x < 2; x++)
+        for (int y = 0; y < 2; y++)
+            lit += texture(shadow_map, vec3(p.xy + (vec2(x, y) - 0.5) * texel * 1.5, p.z - 0.0004));
+    return lit / 4.0;
 }
 
 vec3 aces(vec3 x) {
@@ -159,7 +275,15 @@ vec3 aces(vec3 x) {
 void main() {
     if (v_pos.z < clip_z) discard;
     vec3 n = normalize(v_normal);
-    vec3 albedo = pow(v_color, vec3(2.2));                // colours and AO into linear light
+    vec3 base = v_color;
+    bool plant = v_material >= 15 && v_material <= 17;
+    if (v_material > 0 && water < 0.5 && (plant || distance(v_pos, eye) < detail_dist)) {
+        vec3 cell = floor(v_pos - n * 0.5);
+        vec4 sf = surface(v_material, v_color, v_uv, cell, n);
+        if (sf.a < 0.5) discard;
+        base = sf.rgb;
+    }
+    vec3 albedo = pow(base * v_ao, vec3(2.2));            // colours and AO into linear light
     float ndl = max(dot(n, sun), 0.0);
     float shadow = ndl > 0.0 ? sun_visible() : 0.0;
     vec3 sun_light = sun_color * ndl * shadow;
@@ -469,7 +593,7 @@ void main() {
 }
 """
 
-COLOR_TABLE = np.zeros((8, 3), dtype=np.float32)
+COLOR_TABLE = np.zeros((BLOCK_TYPES, 3), dtype=np.float32)
 for _kind, _rgb in TILE_COLORS.items():
     COLOR_TABLE[_kind] = np.array(_rgb, dtype=np.float32) / 255.0
 
@@ -582,14 +706,15 @@ class Canvas:
         self.pg.draw.rect(self.surface, color, self.pg.Rect(rect), 1)
 
 
-def quads_to_buffers(corners, colors, normals, ao):
-    """corners [n,4,3], colors [n,3], normals [n,3], ao [n,4] -> vertex bytes, index bytes.
-    Each quad is split along the diagonal that keeps AO gradients smooth."""
+def quads_to_buffers(corners, colors, normals, ao, materials):
+    """corners [n,4,3], colors [n,3], normals [n,3], ao [n,4], materials [n] -> vertex bytes,
+    index bytes. Each quad is split along the diagonal that keeps AO gradients smooth."""
     n = len(corners)
     uv = np.broadcast_to(np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32), (n, 4, 2))
-    vcol = colors[:, None, :] * ao[:, :, None]
+    vcol = np.broadcast_to(colors[:, None, :], (n, 4, 3))
     vnorm = np.broadcast_to(normals[:, None, :], (n, 4, 3))
-    verts = np.concatenate([corners, vcol, vnorm, uv], 2).astype(np.float32)
+    vmat = np.broadcast_to(np.asarray(materials, dtype=np.float32)[:, None, None], (n, 4, 1))
+    verts = np.concatenate([corners, vcol, vnorm, uv, ao[:, :, None], vmat], 2).astype(np.float32)
     flip = (ao[:, 0] + ao[:, 2]) < (ao[:, 1] + ao[:, 3])
     pattern = np.where(flip[:, None], np.array([1, 2, 3, 1, 3, 0]), np.array([0, 1, 2, 0, 2, 3]))
     idx = (np.arange(n, dtype=np.uint32)[:, None] * 4 + pattern.astype(np.uint32)).ravel()
@@ -638,6 +763,7 @@ class Renderer3D:
         self.time_of_day = START_TIME
         self.sky = sky_state(self.time_of_day)
         self.chunks = {}
+        self._corner_keys = None
         world.dirty.clear()
         for cy in range(0, GRID_H, CHUNK):
             for cx in range(0, GRID_W, CHUNK):
@@ -651,11 +777,11 @@ class Renderer3D:
         self.make_reflection_target()
 
     def make_reflection_target(self):
-        """Half-resolution colour and depth target for the mirror image in the water."""
+        """Third-resolution colour and depth target for the mirror image in the water."""
         if self.refl_fbo:
             for res in (self.refl_fbo, self.refl_tex, self.refl_depth):
                 res.release()
-        size = (max(1, self.size[0] // 2), max(1, self.size[1] // 2))
+        size = (max(1, self.size[0] // 3), max(1, self.size[1] // 3))
         self.refl_tex = self.ctx.texture(size, 3)
         self.refl_tex.filter = moderngl.LINEAR, moderngl.LINEAR
         self.refl_tex.repeat_x = self.refl_tex.repeat_y = False
@@ -670,12 +796,12 @@ class Renderer3D:
         V = np.zeros((y1 - cy + 2, x1 - cx + 2, MAX_HEIGHT + 2), dtype=np.uint8)
         gy0, gy1, gx0, gx1 = max(cy - 1, 0), min(y1 + 1, GRID_H), max(cx - 1, 0), min(x1 + 1, GRID_W)
         V[gy0 - (cy - 1):gy1 - (cy - 1), gx0 - (cx - 1):gx1 - (cx - 1), 1:-1] = w.voxels[gy0:gy1, gx0:gx1]
-        solid = BLOCKING[V]          # opaque: everything but air and water
+        solid = OPAQUE[V]            # opaque: everything but air, water and plants
         solid[:, :, 0] = True
         wet = V == WATER
         inner = solid[1:-1, 1:-1, 1:-1]
 
-        corners_l, colors_l, normals_l, ao_l = [], [], [], []
+        corners_l, colors_l, normals_l, ao_l, mat_l = [], [], [], [], []
         for normal, corners in FACES:
             nx, ny, nz = normal
             neighbour = solid[1 + ny:solid.shape[0] - 1 + ny, 1 + nx:solid.shape[1] - 1 + nx,
@@ -704,7 +830,8 @@ class Renderer3D:
                                               (wz + c[2]).astype(np.float32)], 1))
             corners_l.append(np.stack(quad_corners, 1))
             ao_l.append(np.stack(quad_ao, 1))
-            colors_l.append(COLOR_TABLE[kinds] + jitter(wx * 7 + wz * 3, wy + wz * 5)[:, None])
+            colors_l.append(COLOR_TABLE[kinds] + jitter(wx * 7 + wz * 3, wy + wz * 5)[:, None] * 0.5)
+            mat_l.append(kinds.astype(np.float32))
             normals_l.append(np.broadcast_to(np.array((nx, -ny, nz), dtype=np.float32), (len(yy), 3)))
 
         # water: faces of water cells that touch air (mostly the surface), the top lowered a
@@ -736,22 +863,65 @@ class Renderer3D:
         resources = [None] * 7
         if corners_l:
             verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
-                                          np.concatenate(normals_l), np.concatenate(ao_l))
+                                          np.concatenate(normals_l), np.concatenate(ao_l), np.concatenate(mat_l))
             vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
             resources[0] = self.ctx.vertex_array(
-                self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], ibo)
-            resources[1] = self.ctx.vertex_array(self.shadow_prog, [(vbo, "3f 3x4 3x4 2x4", "in_pos")], ibo)
+                self.world_prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)], ibo)
+            resources[1] = self.ctx.vertex_array(self.shadow_prog, [(vbo, POS_ONLY, "in_pos")], ibo)
             resources[2], resources[3] = vbo, ibo
         if wq_corners:
             corners = np.concatenate(wq_corners)
             n = len(corners)
             colors = np.broadcast_to(COLOR_TABLE[WATER], (n, 3)).astype(np.float32)
-            verts, idx = quads_to_buffers(corners, colors, np.concatenate(wq_normals), np.ones((n, 4), np.float32))
+            verts, idx = quads_to_buffers(corners, colors, np.concatenate(wq_normals), np.ones((n, 4), np.float32),
+                                          np.full(n, WATER, np.float32))
             wvbo, wibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
             resources[4] = self.ctx.vertex_array(
-                self.world_prog, [(wvbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], wibo)
+                self.world_prog, [(wvbo, VERTEX_FORMAT, *VERTEX_NAMES)], wibo)
             resources[5], resources[6] = wvbo, wibo
+        # plants: two crossed quads in the cell, see-through where the leaves are not
+        yy, xx, zz = np.nonzero(np.isin(V[1:-1, 1:-1, 1:-1], PLANTS))
+        if len(yy):
+            kinds = V[yy + 1, xx + 1, zz + 1]
+            X, Y, Z = (xx + cx).astype(np.float32), -(yy + cy).astype(np.float32), zz.astype(np.float32)
+            hgt = 0.9
+            q1 = np.stack([np.stack([X + 0.1, Y - 0.1, Z], 1), np.stack([X + 0.9, Y - 0.9, Z], 1),
+                           np.stack([X + 0.9, Y - 0.9, Z + hgt], 1), np.stack([X + 0.1, Y - 0.1, Z + hgt], 1)], 1)
+            q2 = np.stack([np.stack([X + 0.9, Y - 0.1, Z], 1), np.stack([X + 0.1, Y - 0.9, Z], 1),
+                           np.stack([X + 0.1, Y - 0.9, Z + hgt], 1), np.stack([X + 0.9, Y - 0.1, Z + hgt], 1)], 1)
+            corners = np.concatenate([q1, q2])
+            kk = np.concatenate([kinds, kinds])
+            n = len(corners)
+            normals = np.broadcast_to(np.array([0, 0, 1], dtype=np.float32), (n, 3))
+            verts, idx = quads_to_buffers(corners, COLOR_TABLE[kk], normals, np.ones((n, 4), np.float32),
+                                          kk.astype(np.float32))
+            pvbo, pibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
+            resources += [self.ctx.vertex_array(self.world_prog, [(pvbo, VERTEX_FORMAT, *VERTEX_NAMES)], pibo),
+                          pvbo, pibo]
+        else:
+            resources += [None, None, None]
         self.chunks[(cx, cy)] = tuple(resources)
+
+    def visible_chunks(self, matrix, near=None, within=None):
+        """Chunks whose box is at least partly inside the view of `matrix` (clip-space test on
+        all chunks at once: a chunk is skipped when its 8 corners all lie beyond the same side),
+        optionally only those within `within` blocks of `near` (world x, y)."""
+        keys = list(self.chunks)
+        if self._corner_keys != keys:
+            self._corner_keys = keys
+            boxes = []
+            for cx, cy in keys:
+                x1, y1 = min(cx + CHUNK, GRID_W), min(cy + CHUNK, GRID_H)
+                boxes.append([[x, -y, z, 1.0] for x in (cx, x1) for y in (cy, y1) for z in (0, MAX_HEIGHT)])
+            self._corners = np.array(boxes)                      # [chunks, 8, 4]
+            self._centres = np.array([(cx + CHUNK / 2, cy + CHUNK / 2) for cx, cy in keys])
+        clip = self._corners @ matrix.T                           # [chunks, 8, 4]
+        x, y, z, w = clip[..., 0], clip[..., 1], clip[..., 2], clip[..., 3]
+        out = ((x > w).all(1) | (x < -w).all(1) | (y > w).all(1) | (y < -w).all(1)
+               | (z > w).all(1) | (w <= 0).all(1))
+        if near is not None:
+            out |= np.hypot(self._centres[:, 0] - near[0], self._centres[:, 1] - near[1]) > within + CHUNK
+        return [self.chunks[k] for k, o in zip(keys, out) if not o]
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
@@ -941,7 +1111,7 @@ class Renderer3D:
                 out.extend(p)
                 out.extend(c)
                 out.extend(normal)
-                out.extend((0.5, 0.5))
+                out.extend((0.5, 0.5, 1.0, 0.0))
         return out
 
     def draw_sky(self, inv_vp, eye):
@@ -993,7 +1163,7 @@ class Renderer3D:
         ctx.disable(moderngl.BLEND)
         self.shadow_prog["light_mvp"].write(light_mvp)
         self.shadow_prog["offset"].value = (0.0, 0.0, 0.0)
-        for res in self.chunks.values():
+        for res in self.visible_chunks(self.light_mvp):
             if res[1]:
                 res[1].render()
         offsets = self.cloud_offsets()
@@ -1002,7 +1172,7 @@ class Renderer3D:
             self.cloud_shadow_vao.render()
         self.shadow_prog["offset"].value = (0.0, 0.0, 0.0)
         if char_vbo:
-            sv = ctx.vertex_array(self.shadow_prog, [(char_vbo, "3f 3x4 3x4 2x4", "in_pos")])
+            sv = ctx.vertex_array(self.shadow_prog, [(char_vbo, POS_ONLY, "in_pos")])
             sv.render()
             sv.release()
 
@@ -1041,10 +1211,12 @@ class Renderer3D:
         prog["mvp"].write(mvp_r.T.astype(np.float32).tobytes())
         prog["eye"].value = eye_r
         prog["clip_z"].value = surface
-        for res in self.chunks.values():
+        prog["detail_dist"].value = 0.0
+        for res in self.visible_chunks(mvp_r, near=(self.focus[0], -self.focus[1]), within=100.0):
             if res[0]:
                 res[0].render()
         prog["clip_z"].value = -1000.0
+        prog["detail_dist"].value = 70.0
 
         # 3. the screen: sky, then world and characters lit by sun and sky
         ctx.screen.use()
@@ -1059,18 +1231,21 @@ class Renderer3D:
         prog["screen"].value = (float(self.size[0]), float(self.size[1]))
         prog["eye"].value = tuple(self.eye)
         prog["grid"].value = 1.0 if show_grid else 0.0
-        for res in self.chunks.values():
+        on_screen = self.visible_chunks(self.mvp)
+        for res in on_screen:
             if res[0]:
                 res[0].render()
+            if res[7]:
+                res[7].render()
 
         if char_vbo:
             vbo = char_vbo
             prog["grid"].value = 0.0
-            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")])
+            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)])
             vao.render()
             vao.release()
             # silhouettes where a character is hidden behind terrain
-            sil = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f 3x4 2x4", "in_pos", "in_color")])
+            sil = ctx.vertex_array(self.flat_prog, [(vbo, POS_COLOR, "in_pos", "in_color")])
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
             ctx.depth_func = ">"
@@ -1103,7 +1278,7 @@ class Renderer3D:
         ctx.screen.depth_mask = False
         prog["water"].value = 1.0
         prog["grid"].value = 0.0
-        for res in self.chunks.values():
+        for res in on_screen:
             if res[4]:
                 res[4].render()
         prog["water"].value = 0.0

@@ -7,12 +7,23 @@ break blocks with the same timings, and pick up drops the same way.
 import math
 import random
 
-from world import AIR, DIRT, GRASS, SAND, STONE, WATER, Character
+from world import (AIR, CHEST, COAL_ORE, COBBLESTONE, CRAFTING_TABLE, DIRT, FURNACE, GRASS, GRAVEL, IRON_ORE, LEAVES,
+                   LOG, PLANKS, RED_FLOWER, SAND, SNOW, STONE, TALL_GRASS, WATER, YELLOW_FLOWER, Character)
 
 STACK = 64
 HOTBAR = 9
 SLOTS = 36                  # 9 in the item bar, 27 more in the backpack
-BREAK_TIME = {GRASS: 0.5, DIRT: 0.6, SAND: 0.5, STONE: 1.5}   # seconds of holding; water cannot be broken
+BREAK_TIME = {   # seconds of holding; water cannot be broken
+    GRASS: 0.5, DIRT: 0.6, SAND: 0.5, STONE: 1.5, LOG: 1.0, LEAVES: 0.3, COAL_ORE: 1.8, IRON_ORE: 2.0,
+    GRAVEL: 0.6, PLANKS: 0.8, CRAFTING_TABLE: 0.8, CHEST: 0.8, FURNACE: 1.8, TALL_GRASS: 0.05,
+    RED_FLOWER: 0.05, YELLOW_FLOWER: 0.05, SNOW: 0.3, COBBLESTONE: 1.5,
+}
+# what a broken block leaves behind (None: nothing); anything not listed drops itself
+DROPS_AS = {STONE: COBBLESTONE, GRASS: DIRT, LEAVES: None, TALL_GRASS: None, SNOW: None}
+
+
+def drop_of(kind):
+    return DROPS_AS.get(kind, kind)
 PICKUP_RADIUS = 1.4         # blocks
 PICKUP_DELAY = 0.5          # seconds before a fresh drop can be picked up
 ITEM_SIZE = 0.28

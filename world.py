@@ -20,17 +20,43 @@ WATER_GRAVITY = 9.0
 SINK_SPEED = 2.2
 LEAP_SPEED = JUMP_SPEED  # out of the water: from floating height this only reaches a bank level with the surface
 
-AIR, GRASS, DIRT, SAND, WATER, STONE = range(6)
-TILE_NAMES = {GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone"}
+(AIR, GRASS, DIRT, SAND, WATER, STONE, LOG, LEAVES, COAL_ORE, IRON_ORE, GRAVEL, PLANKS, CRAFTING_TABLE,
+ CHEST, FURNACE, TALL_GRASS, RED_FLOWER, YELLOW_FLOWER, SNOW, COBBLESTONE) = range(20)
+BLOCK_TYPES = 32  # size of the per-type lookup tables
+TILE_NAMES = {
+    GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone", LOG: "log",
+    LEAVES: "leaves", COAL_ORE: "coal_ore", IRON_ORE: "iron_ore", GRAVEL: "gravel", PLANKS: "planks",
+    CRAFTING_TABLE: "crafting_table", CHEST: "chest", FURNACE: "furnace", TALL_GRASS: "tall_grass",
+    RED_FLOWER: "red_flower", YELLOW_FLOWER: "yellow_flower", SNOW: "snow", COBBLESTONE: "cobblestone",
+}
+BLOCK_BY_NAME = {name: kind for kind, name in TILE_NAMES.items()}
 TILE_COLORS = {
     GRASS: (86, 156, 70),
     DIRT: (134, 96, 62),
     SAND: (214, 196, 132),
     WATER: (52, 104, 186),
     STONE: (118, 118, 124),
+    LOG: (104, 80, 50),
+    LEAVES: (58, 120, 48),
+    COAL_ORE: (112, 112, 116),
+    IRON_ORE: (124, 118, 112),
+    GRAVEL: (128, 122, 116),
+    PLANKS: (176, 140, 88),
+    CRAFTING_TABLE: (150, 110, 66),
+    CHEST: (160, 116, 60),
+    FURNACE: (100, 100, 104),
+    TALL_GRASS: (88, 160, 64),
+    RED_FLOWER: (210, 50, 44),
+    YELLOW_FLOWER: (236, 206, 58),
+    SNOW: (240, 244, 250),
+    COBBLESTONE: (110, 110, 114),
 }
-BLOCKING = np.zeros(8, dtype=bool)   # what characters cannot walk through (water can be swum in)
-BLOCKING[[GRASS, DIRT, SAND, STONE]] = True
+PLANTS = (TALL_GRASS, RED_FLOWER, YELLOW_FLOWER)   # no collision, drawn as crossed leaves
+BLOCKING = np.zeros(BLOCK_TYPES, dtype=bool)       # what characters cannot walk through
+BLOCKING[[k for k in TILE_NAMES if k not in PLANTS and k != WATER]] = True
+OPAQUE = BLOCKING.copy()                           # hides the faces of its neighbours
+GROUND = BLOCKING.copy()                           # counts for a column's height
+GROUND[WATER] = True
 
 
 def value_noise(w, h, cell, rng):
@@ -80,7 +106,7 @@ class World:
         self.top = np.zeros((GRID_H, GRID_W), dtype=np.int64)
         self.version = 0     # bumped on every change
         self.dirty = set()   # columns changed since the renderer last looked
-        filled = voxels != AIR
+        filled = GROUND[voxels]
         highest = MAX_HEIGHT - 1 - np.argmax(filled[:, :, ::-1], axis=2)
         any_filled = filled.any(axis=2)
         self.height = np.where(any_filled, highest + 1, 0).astype(np.int64)
@@ -115,7 +141,7 @@ class World:
         self.dirty.add((x, y))
 
     def _column_changed(self, x, y):
-        filled = np.nonzero(self.voxels[y, x])[0]
+        filled = np.nonzero(GROUND[self.voxels[y, x]])[0]
         if len(filled):
             self.height[y, x] = filled[-1] + 1
             self.top[y, x] = self.voxels[y, x, filled[-1]]
@@ -180,7 +206,65 @@ def generate_world(seed=None):
         depth = height - 1 - z
         layer = layer_types(top, depth)
         voxels[:, :, z] = np.where(depth >= 0, layer, WATER if z < SEA_LEVEL else AIR)
+    decorate(voxels, height, top, rng, (cx, cy))
     return World(voxels)
+
+
+def decorate(voxels, height, top, rng, spawn):
+    """Ore veins in the stone, gravel in deeper water, snow on the peaks, trees and plants on
+    the grass."""
+    nprng = np.random.default_rng(rng.randrange(1 << 30))
+    # ore veins: short random walks through stone, coal anywhere, iron deeper down
+    for kind, veins, size, max_z in ((COAL_ORE, 900, 7, MAX_HEIGHT), (IRON_ORE, 500, 5, 20)):
+        for _ in range(veins):
+            x, y = rng.randrange(GRID_W), rng.randrange(GRID_H)
+            z = rng.randrange(1, max(2, min(max_z, int(height[y, x]) - 1)))
+            for _ in range(size):
+                if 0 <= x < GRID_W and 0 <= y < GRID_H and 0 <= z < MAX_HEIGHT and voxels[y, x, z] == STONE:
+                    voxels[y, x, z] = kind
+                x, y, z = x + rng.choice((-1, 0, 1)), y + rng.choice((-1, 0, 1)), z + rng.choice((-1, 0, 0, 1))
+    # gravel on the bottom of deeper water
+    deep = (top == SAND) & (height < SEA_LEVEL - 2) & (nprng.random(height.shape) < 0.55)
+    ys, xs = np.nonzero(deep)
+    voxels[ys, xs, height[ys, xs] - 1] = GRAVEL
+    # snow caps on the highest stone
+    ys, xs = np.nonzero((top == STONE) & (height >= MAX_HEIGHT - 9))
+    voxels[ys, xs, height[ys, xs] - 1] = SNOW
+    # trees on grass, a few blocks apart and not on the spawn
+    sx, sy = spawn
+    placed = []
+    for _ in range(1100):
+        x, y = rng.randrange(3, GRID_W - 3), rng.randrange(3, GRID_H - 3)
+        if top[y, x] != GRASS or abs(x - sx) < 9 and abs(y - sy) < 9:
+            continue
+        if any(abs(x - px) < 4 and abs(y - py) < 4 for px, py in placed):
+            continue
+        base = int(height[y, x])
+        trunk = rng.randint(4, 6)
+        if base + trunk + 2 >= MAX_HEIGHT:
+            continue
+        placed.append((x, y))
+        for z in range(base, base + trunk):
+            voxels[y, x, z] = LOG
+        crown = base + trunk
+        for dz in (-2, -1, 0, 1):
+            r = 2 if dz < 0 else 1
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    if abs(dx) == r and abs(dy) == r and rng.random() < 0.6:
+                        continue   # round off the corners
+                    if voxels[y + dy, x + dx, crown + dz] == AIR:
+                        voxels[y + dy, x + dx, crown + dz] = LEAVES
+        voxels[y, x, crown + 1] = LEAVES
+        voxels[y, x, crown - 1] = LOG
+    # tall grass and flowers on open grass
+    open_grass = (top == GRASS) & (voxels[np.arange(GRID_H)[:, None], np.arange(GRID_W)[None, :],
+                                          np.minimum(height, MAX_HEIGHT - 1)] == AIR)
+    roll = nprng.random(height.shape)
+    for kind, lo, hi in ((TALL_GRASS, 0.0, 0.16), (RED_FLOWER, 0.16, 0.175), (YELLOW_FLOWER, 0.175, 0.19)):
+        ys, xs = np.nonzero(open_grass & (roll >= lo) & (roll < hi) & (height < MAX_HEIGHT - 1))
+        keep = ~((np.abs(xs - sx) < 3) & (np.abs(ys - sy) < 3))
+        voxels[ys[keep], xs[keep], height[ys[keep], xs[keep]]] = kind
 
 
 class Character:
