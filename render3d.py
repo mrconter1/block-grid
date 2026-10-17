@@ -348,6 +348,8 @@ class Renderer3D:
     def __init__(self, world, size):
         self.world = world
         self.ctx = moderngl.create_context()
+        self.ctx.enable(moderngl.BLEND)
+        self.samples = self.ctx.screen.samples if hasattr(self.ctx.screen, "samples") else 0
         self.world_prog = self.ctx.program(vertex_shader=WORLD_VS, fragment_shader=WORLD_FS)
         self.flat_prog = self.ctx.program(vertex_shader=FLAT_VS, fragment_shader=FLAT_FS)
         self.overlay_prog = self.ctx.program(vertex_shader=OVERLAY_VS, fragment_shader=OVERLAY_FS)

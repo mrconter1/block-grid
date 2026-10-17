@@ -187,7 +187,16 @@ def main():
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
     pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
-    pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, vsync=1)
+    # 4x multisampling: smooth block edges and silhouettes; without it if the driver says no
+    pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 1)
+    pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 4)
+    try:
+        pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, vsync=1)
+    except pygame.error:
+        log.warning("no multisampling available, edges will be jagged")
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 0)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 0)
+        pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.NOFRAME, vsync=1)
     pygame.display.set_caption("Block Grid")
     if sys.platform == "win32":
         hwnd = pygame.display.get_wm_info().get("window")
