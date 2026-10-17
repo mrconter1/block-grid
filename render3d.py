@@ -143,11 +143,96 @@ void main() {
 SHADOW_VS = """
 #version 330
 uniform mat4 light_mvp;
+uniform vec3 offset;        // the clouds drift; everything else passes 0
 in vec3 in_pos;
 void main() {
-    gl_Position = light_mvp * vec4(in_pos, 1.0);
+    gl_Position = light_mvp * vec4(in_pos + offset, 1.0);
 }
 """
+
+CLOUD_VS = """
+#version 330
+uniform mat4 mvp;
+uniform vec3 offset;
+in vec3 in_pos;
+in vec3 in_normal;
+out vec3 v_normal;
+out vec3 v_pos;
+void main() {
+    vec3 pos = in_pos + offset;
+    gl_Position = mvp * vec4(pos, 1.0);
+    v_normal = in_normal;
+    v_pos = pos;
+}
+"""
+
+CLOUD_FS = """
+#version 330
+uniform vec3 focus;
+uniform vec3 eye;
+uniform vec3 sky_horizon;
+uniform float light;        // 1 by day, lower at night
+in vec3 v_normal;
+in vec3 v_pos;
+out vec4 f_color;
+void main() {
+    float up = v_normal.z * 0.5 + 0.5;                  // bright tops, grey undersides
+    vec3 color = mix(vec3(0.70, 0.73, 0.78), vec3(1.0), up) * light;
+    float dist = distance(v_pos.xy, focus.xy);
+    float fade = 1.0 - smoothstep(150.0, 320.0, dist);   // far clouds melt into the sky
+    fade *= smoothstep(12.0, 45.0, distance(v_pos, eye));  // and the ones right at the camera clear away
+    fade *= clamp((CLOUD_TOP + 8.0 - eye.z) / 20.0, 0.18, 1.0);   // from above the clouds: thin wisps
+    f_color = vec4(mix(sky_horizon, color, 0.85), 0.82 * fade);
+}
+"""
+
+CLOUD_HEIGHT = MAX_HEIGHT + 12.0
+CLOUD_CELL = 8          # blocks per cloud cell
+CLOUD_TILE = 48         # cells per side of the repeating cloud tile
+CLOUD_THICK = 3.0
+WIND = 0.9              # blocks per second, towards the east
+
+
+def cloud_mesh(seed=11):
+    """One tile of blocky clouds: (vertices [pos, normal] as float32, vertex count)."""
+    rng = np.random.default_rng(seed)
+    n = CLOUD_TILE
+    field = rng.random((n // 4 + 2, n // 4 + 2))
+    # smooth blobs: upsample a coarse random field and threshold it
+    yy, xx = np.mgrid[0:n, 0:n] / 4.0
+    x0, y0 = np.floor(xx).astype(int), np.floor(yy).astype(int)
+    fx, fy = xx - x0, yy - y0
+    sx, sy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+    top = field[y0, x0] + (field[y0, x0 + 1] - field[y0, x0]) * sx
+    bot = field[y0 + 1, x0] + (field[y0 + 1, x0 + 1] - field[y0 + 1, x0]) * sx
+    smooth = top + (bot - top) * sy
+    cloud = (smooth + rng.random((n, n)) * 0.18) > 0.66
+    z0, z1 = CLOUD_HEIGHT, CLOUD_HEIGHT + CLOUD_THICK
+    c = CLOUD_CELL
+    out = []
+
+    def quad(pts, normal):
+        for i in (0, 1, 2, 0, 2, 3):
+            out.extend(pts[i])
+            out.extend(normal)
+
+    for j in range(n):
+        for i in range(n):
+            if not cloud[j, i]:
+                continue
+            x0_, x1_, y0_, y1_ = i * c, (i + 1) * c, -(j * c), -((j + 1) * c)
+            quad([(x0_, y0_, z1), (x1_, y0_, z1), (x1_, y1_, z1), (x0_, y1_, z1)], (0, 0, 1))
+            quad([(x0_, y1_, z0), (x1_, y1_, z0), (x1_, y0_, z0), (x0_, y0_, z0)], (0, 0, -1))
+            if not cloud[j, (i + 1) % n]:
+                quad([(x1_, y0_, z0), (x1_, y1_, z0), (x1_, y1_, z1), (x1_, y0_, z1)], (1, 0, 0))
+            if not cloud[j, (i - 1) % n]:
+                quad([(x0_, y1_, z0), (x0_, y0_, z0), (x0_, y0_, z1), (x0_, y1_, z1)], (-1, 0, 0))
+            if not cloud[(j + 1) % n, i]:
+                quad([(x0_, y1_, z0), (x1_, y1_, z0), (x1_, y1_, z1), (x0_, y1_, z1)], (0, -1, 0))
+            if not cloud[(j - 1) % n, i]:
+                quad([(x1_, y0_, z0), (x0_, y0_, z0), (x0_, y0_, z1), (x1_, y0_, z1)], (0, 1, 0))
+    data = np.array(out, dtype=np.float32)
+    return data, len(data) // 6
 
 SHADOW_FS = """
 #version 330
@@ -423,6 +508,12 @@ class Renderer3D:
         self.overlay_prog = self.ctx.program(vertex_shader=OVERLAY_VS, fragment_shader=OVERLAY_FS)
         self.shadow_prog = self.ctx.program(vertex_shader=SHADOW_VS, fragment_shader=SHADOW_FS)
         self.sky_prog = self.ctx.program(vertex_shader=SKY_VS, fragment_shader=SKY_FS)
+        self.cloud_prog = self.ctx.program(vertex_shader=CLOUD_VS,
+                                           fragment_shader=CLOUD_FS.replace("CLOUD_TOP", f"{CLOUD_HEIGHT + CLOUD_THICK:.1f}"))
+        cloud_data, _count = cloud_mesh()
+        self.cloud_vbo = self.ctx.buffer(cloud_data.tobytes())
+        self.cloud_vao = self.ctx.vertex_array(self.cloud_prog, [(self.cloud_vbo, "3f 3f", "in_pos", "in_normal")])
+        self.cloud_shadow_vao = self.ctx.vertex_array(self.shadow_prog, [(self.cloud_vbo, "3f 3x4", "in_pos")])
         self.crack_prog = self.ctx.program(vertex_shader=CRACK_VS, fragment_shader=CRACK_FS)
         data, size = crack_atlas()
         self.crack_tex = self.ctx.texture(size, 4, data)
@@ -735,6 +826,18 @@ class Renderer3D:
                 out.extend((0.5, 0.5))
         return out
 
+    def cloud_offsets(self):
+        """Where to draw the repeating cloud tile so it covers the area around the player,
+        drifting with the wind."""
+        size = CLOUD_TILE * CLOUD_CELL
+        drift = (self.time * WIND) % size
+        fx, fy = self.focus[0], -self.focus[1]          # world x, y of the player
+        base_x = math.floor((fx - drift) / size) * size + drift
+        base_y = math.floor(fy / size) * size
+        return [(base_x + i * size, -(base_y + j * size), 0.0) for i in (-1, 0) for j in (-1, 0)] + \
+               [(base_x + i * size, -(base_y + j * size), 0.0) for i in (1,) for j in (-1, 0)] + \
+               [(base_x + i * size, -(base_y + j * size), 0.0) for i in (-1, 0, 1) for j in (1,)]
+
     def frame(self, characters, show_grid, canvas, hover=None, drops=(), mining=None):
         """characters: [(character, (r, g, b), highlight)]; hover: (x, y, z, normal, color, alpha)
         of the block face under the mouse, or None. Draws world, characters, hover and UI."""
@@ -759,9 +862,15 @@ class Renderer3D:
         ctx.enable(moderngl.DEPTH_TEST)
         ctx.disable(moderngl.BLEND)
         self.shadow_prog["light_mvp"].write(light_mvp)
+        self.shadow_prog["offset"].value = (0.0, 0.0, 0.0)
         for res in self.chunks.values():
             if res[1]:
                 res[1].render()
+        offsets = self.cloud_offsets()
+        for off in offsets:                 # clouds cast drifting shadows
+            self.shadow_prog["offset"].value = off
+            self.cloud_shadow_vao.render()
+        self.shadow_prog["offset"].value = (0.0, 0.0, 0.0)
         if char_vbo:
             sv = ctx.vertex_array(self.shadow_prog, [(char_vbo, "3f 3x4 3x4 2x4", "in_pos")])
             sv.render()
@@ -812,6 +921,21 @@ class Renderer3D:
             ctx.depth_func = "<"
             sil.release()
             vbo.release()
+
+        # clouds: soft white blocks drifting overhead
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+        ctx.screen.depth_mask = False
+        cp = self.cloud_prog
+        cp["mvp"].write(mvp)
+        cp["focus"].value = tuple(self.focus)
+        cp["eye"].value = tuple(self.eye)
+        cp["sky_horizon"].value = SKY_HORIZON
+        cp["light"].value = 1.0
+        for off in offsets:
+            cp["offset"].value = off
+            self.cloud_vao.render()
+        ctx.screen.depth_mask = True
 
         # water last: see-through, so what is under it was drawn first; no depth writes so
         # overlapping water does not hide itself
