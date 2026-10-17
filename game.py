@@ -103,7 +103,27 @@ class Labels:
         self.labels = {}
         self.statuses = {}
 
-    def draw_label(self, text, cx, bottom):
+    @staticmethod
+    def settle(rect, placed, up):
+        """Move `rect` up (or down) until it overlaps nothing already placed, then place it."""
+        if placed is None:
+            return rect
+        moved = True
+        while moved:
+            moved = False
+            for other in placed:
+                if rect.colliderect(other):
+                    if up:
+                        rect.bottom = other.top - S(2)
+                    else:
+                        rect.top = other.bottom + S(2)
+                    moved = True
+        placed.append(rect)
+        return rect
+
+    def draw_label(self, text, cx, bottom, placed=None):
+        """Name label centred over cx with its bottom near `bottom`, moved up past labels already
+        placed on screen. Returns its top edge."""
         tex = self.labels.get(text)
         if tex is None:
             surf = self.label_font.render(text, True, (255, 255, 255))
@@ -111,10 +131,12 @@ class Labels:
             box.fill((0, 0, 0, 150))
             box.blit(surf, (S(6), S(1)))
             tex = self.labels[text] = self.Texture.from_surface(self.canvas, box)
-        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - S(4), tex.width, tex.height))
-        return bottom - tex.height - S(4)
+        rect = self.settle(self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - S(4), tex.width, tex.height),
+                           placed, up=True)
+        tex.draw(None, rect)
+        return rect.top
 
-    def draw_status(self, text, cx, top):
+    def draw_status(self, text, cx, top, placed=None):
         """Small caption with its top edge at `top`, saying what a character is doing."""
         tex = self.statuses.get(text)
         if tex is None:
@@ -125,7 +147,8 @@ class Labels:
             if len(self.statuses) > 50:
                 self.statuses.clear()
             tex = self.statuses[text] = self.Texture.from_surface(self.canvas, box)
-        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + S(4), tex.width, tex.height))
+        tex.draw(None, self.settle(self.pygame.Rect(cx - tex.width // 2, top + S(4), tex.width, tex.height),
+                                   placed, up=False))
 
     def draw_tooltip(self, text, x, y, alpha):
         tex = self.tooltips.get(text)
@@ -751,19 +774,21 @@ def main():
                 labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
                                     + (f"   {hint}" if hint else ""), mx + S(16), my + S(18), hover_alpha)
         bubble_spots = []
-        for a in agents:
+        placed = []   # screen boxes of labels and captions so far: no two overlap
+        eye = view.eye
+        for a in sorted(agents, key=lambda a: (a.char.x - eye[0]) ** 2 + (a.char.y + eye[1]) ** 2):  # nearest first
             head = view.to_screen(a.char.x, a.char.y, a.char.z + CHAR_HEIGHT)
             feet = view.to_screen(a.char.x, a.char.y, a.char.z)
             if head and feet:  # nothing for a character behind the camera
                 label_top = labels.draw_label(f"{a.name}  ..." if a.brain.busy else
                                               "click to talk" if a is hovered else a.name,
-                                              int(head[0]), int(head[1]) - S(4))
+                                              int(head[0]), int(head[1]) - S(4), placed)
                 caption = a.body.description or ""
                 if a.brain.plan:
                     step = f"step {a.brain.plan_step}/{len(a.brain.plan)}"
                     caption = f"{step}: {caption}" if caption else f"{step}: {a.brain.plan[a.brain.plan_step - 1]}"
                 if caption:
-                    labels.draw_status(caption, int(feet[0]), int(feet[1]) + S(6))
+                    labels.draw_status(caption, int(feet[0]), int(feet[1]) + S(6), placed)
                 bubble_spots.append((id(a.char), int(head[0]), label_top - S(2)))
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         if phead:
