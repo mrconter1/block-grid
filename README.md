@@ -1,8 +1,6 @@
 # Block Grid
 
-A simple top-down game: a 250x250 world of blocks (grass, dirt, sand, water, stone) and a player you walk around. Water and stone are solid.
-
-Claude (the blue square) runs around the world on its own. Click it to open a chat; it is backed by a model on OpenRouter and knows where it is, what terrain is around it and where you are.
+An isometric block world (250x250 columns: grass, dirt, sand, water, stone mountains) with a player you walk around, and Claude living in it. Claude is an LLM on OpenRouter that controls its body by writing small Python programs from a handful of primitives, and talks to you in a Minecraft-style proximity chat.
 
 Opens maximized on the middle monitor (monitors ordered left to right).
 
@@ -12,20 +10,42 @@ Opens maximized on the middle monitor (monitors ordered left to right).
     copy .env.example .env   # then put your OpenRouter key in it
     python game.py
 
-The model defaults to `anthropic/claude-sonnet-5.5`; set `BLOCK_GRID_MODEL` in `.env` to change it (e.g. `anthropic/claude-opus-5.5`).
+`.env` options: `BLOCK_GRID_MODEL` (default `anthropic/claude-sonnet-5.5`), `BLOCK_GRID_CHECKIN` (seconds between Claude's check-ins, default 5, 0 = only on events). `--seed N` reproduces a world.
 
 ## Controls
 
 | Key | Action |
 |---|---|
-| WASD / arrows | walk |
+| WASD / arrows | walk (follows the screen: W is up) |
 | Shift | run |
+| Space | jump; J toggles autojump up one-block steps |
 | Mouse wheel | zoom |
-| Click Claude | open the chat (Enter send, Shift+Enter new line, Ctrl+V paste, Esc close) |
-| G | toggle grid lines |
+| Hover a block | its type, coordinates and height |
+| Click stone | pick up its top block; click another column to place it |
+| T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
+| Click Claude | open the chat |
+| G | grid lines |
 | Esc | quit |
 
-## Performance
+## Claude
 
-Drawn on the GPU (SDL2 renderer, Direct3D 11, vsync). The world is one 250x250 texture scaled by the GPU, so a frame costs about 1 ms of CPU at any zoom.
-`python game.py --bench` sweeps every zoom level while running diagonally and reports frame times and missed refreshes.
+Claude's mind wakes when it hears someone, when its program finishes or fails, and for a check-in every 5 s. Each wake gets the events and a status (position, running program and its log, who it sees, a 41x41 height map). It answers with tools: `say`, `run_program`, `stop_program`.
+
+Programs run on their own thread in lockstep with the game and only get axioms:
+
+| Function | |
+|---|---|
+| `me()` | `(x, y, z)`, z = height of the feet |
+| `block(x, y, z)` | block type or `None` for air |
+| `others()` | everyone within 60 blocks, with `x, y, z` |
+| `move(dx, dy, run=False)` | one frame of horizontal movement; returns how far it got in that direction |
+| `jump()` | jump if on the ground (clears one block, never two) |
+| `wait(s)`, `say(text)`, `now()`, `print(...)` | |
+
+There is no pathfinding, following or autojump for Claude: it builds those itself.
+
+## Logs
+
+Every run writes `logs/block-grid_<time>.log` (and `logs/latest.log` for the first game running): chat, every wake with its status, Claude's thoughts and tool calls with full program code, model cost per call, program results.
+
+`python game.py --bench` measures frame times at every zoom level.

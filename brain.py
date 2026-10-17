@@ -56,6 +56,7 @@ class Brain:
         self.busy = False
         self.check_in = check_in   # seconds of quiet before waking anyway; 0 = only on events
         self.last_done = time.perf_counter()
+        self.retry_at, self.failures = 0.0, 0  # back-off after a failed model call
 
     def notify(self, text):
         log.info("event queued: %s", text.splitlines()[0] if text else text)
@@ -64,7 +65,7 @@ class Brain:
     def update(self, status_fn):
         """Game thread, every frame: start thinking if there is news, or if it
         has been check_in seconds since the last thought finished."""
-        if self.busy:
+        if self.busy or time.perf_counter() < self.retry_at:
             return
         if not self.pending:
             if not self.check_in or time.perf_counter() - self.last_done < self.check_in:
@@ -120,9 +121,16 @@ class Brain:
                 del self.history[mark:]  # an uneventful check-in is not worth remembering
             self._trim()
         except Exception as e:
-            del self.history[mark:]  # forget the half-finished turn; the events are lost
-            log.exception("thinking failed, events dropped")
-            self.actions.put(("error", str(e)))
+            del self.history[mark:]  # forget the half-finished turn...
+            if events:  # ...but not what happened: try again after a growing pause
+                self.pending.insert(0, events)
+            self.failures += 1
+            delay = min(60.0, 3.0 * 2 ** (self.failures - 1))
+            self.retry_at = time.perf_counter() + delay
+            log.exception("thinking failed (%d in a row), retrying in %.0f s", self.failures, delay)
+            self.actions.put(("error", f"{e} (retrying in {delay:.0f} s)"))
+        else:
+            self.failures = 0
         finally:
             self.last_done = time.perf_counter()
             self.busy = False

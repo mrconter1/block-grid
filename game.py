@@ -201,6 +201,7 @@ def main():
     for c in (player, npc):
         c.z = float(c.floor(world))
     body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
+    npc_moved_at, npc_last_pos = 0.0, (npc.x, npc.y, npc.z)  # for "you have not moved for N s"
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
     game_time = 0.0
     if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
@@ -214,7 +215,8 @@ def main():
         program = body.description
         age = game_time - body.run.started if program else 0.0
         program_log = list(body.run.log)[-8:] if program else []
-        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log)
+        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log,
+                              game_time - npc_moved_at)
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
@@ -356,7 +358,7 @@ def main():
                 player.jump()
             # keys follow the screen: the camera looks north-west, so screen-up is
             # north-west in the world and screen-right is north-east
-            dx, dy = dx - dy, -dx - dy
+            dx, dy = dx + dy, dy - dx
             if dx or dy:
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
@@ -368,6 +370,8 @@ def main():
         game_time += dt
         body.tick(dt, game_time)
         npc.physics(world, dt)
+        if (npc.x, npc.y, npc.z) != npc_last_pos:
+            npc_moved_at, npc_last_pos = game_time, (npc.x, npc.y, npc.z)
         while not body.said.empty():
             speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
         while not body.events.empty():
