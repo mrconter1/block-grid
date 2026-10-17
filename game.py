@@ -42,7 +42,7 @@ from items import (BREAK_TIME, BUCKET, HOTBAR, WATER_BUCKET, Breaker, Drops, Inv
 from llm import DEFAULT_MODEL, load_env
 from ui import S, font
 from world import (AIR, CHEST, CRAFTING_TABLE, PLANTS, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
-                   WALK_SPEED, WATER, Character, generate_world)
+                   WALK_SPEED, WATER, Character, generate_world, push_apart)
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
 PLACE_INTERVAL = 1 / 3  # agents place at most 3 blocks a second
@@ -481,7 +481,7 @@ def main():
             return False
         half = CHAR_SIZE / 2
         return not any(c.x + half > x and c.x - half < x + 1 and c.y + half > y and c.y - half < y + 1
-                       and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in [player] + [a.char for a in agents])
+                       and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in [player] + [a.char for a in agents] + cows)
 
     def block_actions(hit):
         """What the mouse would do to the pointed-at block face:
@@ -695,6 +695,8 @@ def main():
         for cow in cows:
             if abs(cow.x - player.x) < 120 and abs(cow.y - player.y) < 120:   # far herds rest
                 cow.update(world, dt)
+        near = [c for c in cows if abs(c.x - player.x) < 60 and abs(c.y - player.y) < 60]
+        push_apart(world, [player] + [a.char for a in agents] + near)
         if game_time - trail_at >= 2.0:
             trail_at = game_time
             for name, char in people():

@@ -312,9 +312,13 @@ class Character:
             best = max(best, tz + 1)
         return best
 
-    def move(self, world, dx, dy):
+    radius = CHAR_SIZE / 2   # how close others can come (a circle, for bumping into each other)
+    height = CHAR_HEIGHT
+
+    def move(self, world, dx, dy, walk=True):
         """Horizontal move, each axis separately so characters slide along walls.
-        Returns True if the character moved at all."""
+        Returns True if the character moved at all. walk=False (being pushed) neither turns the
+        character nor moves its legs."""
         moved = False
         if self.in_water:
             dx, dy = dx * SWIM_SPEED, dy * SWIM_SPEED
@@ -325,6 +329,8 @@ class Character:
         if dy and not self.blocked(world, self.x, self.y + dy, self.z):
             self.y += dy
             moved = True
+        if not walk:
+            return moved
         if dx or dy:   # turn towards where it is trying to go, smoothly
             target = math.atan2(dy, dx)
             diff = (target - self.facing + math.pi) % (2 * math.pi) - math.pi
@@ -389,3 +395,29 @@ class Character:
     def contains(self, x, y, margin=0.25):
         half = CHAR_SIZE / 2 + margin
         return abs(x - self.x) <= half and abs(y - self.y) <= half
+
+
+def push_apart(world, chars, strength=0.5):
+    """Characters do not walk through each other: any two that overlap (circles side by side,
+    and their heights overlapping) are pushed apart, each by half of `strength` times the overlap
+    per frame, through move() so walls still stop them."""
+    n = len(chars)
+    for i in range(n):
+        a = chars[i]
+        for j in range(i + 1, n):
+            b = chars[j]
+            dx, dy = b.x - a.x, b.y - a.y
+            reach = a.radius + b.radius
+            if abs(dx) >= reach or abs(dy) >= reach:
+                continue
+            if a.z >= b.z + b.height or b.z >= a.z + a.height:
+                continue   # one stands on top of or far below the other
+            d = math.hypot(dx, dy)
+            if d >= reach:
+                continue
+            if d < 1e-6:   # exactly on top of each other: pick a direction
+                dx, dy, d = 1.0, 0.0, 1.0
+            push = (reach - d) * strength / 2
+            ux, uy = dx / d, dy / d
+            a.move(world, -ux * push, -uy * push, walk=False)
+            b.move(world, ux * push, uy * push, walk=False)

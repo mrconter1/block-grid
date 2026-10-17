@@ -10,6 +10,9 @@ COW_COLOR = (238, 236, 230)
 
 
 class Cow(Character):
+    radius = 0.55
+    height = 1.5
+
     def __init__(self, x, y, z, rng):
         super().__init__(x, y, z)
         self.rng = rng
