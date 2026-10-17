@@ -1,13 +1,13 @@
-"""Isometric 3D rendering with moderngl.
+"""3D rendering with moderngl.
 
 World coordinates: x east, y south, z up (blocks). OpenGL wants a right-handed
-space, so geometry is sent as (x, -y, z). The camera is orthographic and looks
-from the south-east at the classic isometric angle, so only top, east and south
-faces can ever be seen; north and west faces are never generated.
+space, so geometry is sent as (x, -y, z). The camera orbits the player: yaw
+around the vertical axis, pitch above the horizon, and a distance (zoom).
 
 The world is cut into CHUNK x CHUNK column chunks, each one vertex/index buffer
-built with numpy. When the world changes, only the chunks whose columns (or
-whose neighbours' faces) changed are rebuilt.
+built with numpy: a top face per column and a side face per exposed block, each
+with a normal and per-vertex ambient occlusion (corners and creases darker).
+When the world changes, only the chunks it touches are rebuilt.
 
 The UI is drawn with ordinary pygame onto a transparent full-window surface
 (the Canvas), uploaded once per frame and composited over the 3D.
@@ -22,22 +22,27 @@ from world import (CHAR_HEIGHT, CHAR_SIZE, DIRT, GRASS, GRID_H, GRID_W, MAX_HEIG
                    TILE_COLORS, WATER)
 
 CHUNK = 32
-AZIMUTH = math.radians(45)          # camera sits south-east of what it looks at
-ELEVATION = math.radians(35.264)    # true isometric
-TOP_LIGHT, EAST_LIGHT, SOUTH_LIGHT = 1.0, 0.80, 0.64
-BG = (0.08, 0.08, 0.10)
+PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
+AO_CURVE = np.array([0.50, 0.68, 0.84, 1.0], dtype=np.float32)   # 0..3 open sides at a corner
+SUN = np.array([-0.45, 0.35, 0.82])                                # towards the sun, in GL axes
+SUN = SUN / np.linalg.norm(SUN)
+BG = (0.55, 0.70, 0.88)
+VERTEX_FORMAT = "3f 3f 3f 2f"   # position, colour (albedo x AO), normal, uv
 
 WORLD_VS = """
 #version 330
 uniform mat4 mvp;
 in vec3 in_pos;
 in vec3 in_color;
+in vec3 in_normal;
 in vec2 in_uv;
 out vec3 v_color;
+out vec3 v_normal;
 out vec2 v_uv;
 void main() {
     gl_Position = mvp * vec4(in_pos, 1.0);
     v_color = in_color;
+    v_normal = in_normal;
     v_uv = in_uv;
 }
 """
@@ -45,16 +50,21 @@ void main() {
 WORLD_FS = """
 #version 330
 uniform float grid;
+uniform vec3 sun;
 in vec3 v_color;
+in vec3 v_normal;
 in vec2 v_uv;
 out vec4 f_color;
 void main() {
-    // block edges: about one pixel wide at any zoom
+    vec3 n = normalize(v_normal);
+    float diffuse = max(dot(n, sun), 0.0);
+    float sky = 0.5 + 0.5 * n.z;                       // more sky light on faces that look up
+    vec3 light = vec3(1.0, 0.96, 0.88) * diffuse * 0.75 + mix(vec3(0.30, 0.28, 0.26), vec3(0.42, 0.48, 0.58), sky);
     vec2 w = fwidth(v_uv);
     float ex = min(v_uv.x, 1.0 - v_uv.x) / max(w.x, 1e-5);
     float ey = min(v_uv.y, 1.0 - v_uv.y) / max(w.y, 1e-5);
     float line = 1.0 - clamp(min(ex, ey), 0.0, 1.0);
-    f_color = vec4(v_color * (1.0 - 0.32 * line * grid), 1.0);
+    f_color = vec4(v_color * light * (1.0 - 0.32 * line * grid), 1.0);
 }
 """
 
@@ -139,6 +149,13 @@ def jitter(x, y):
     return (((x * 73856093) ^ (y * 19349663)) % 17 - 8).astype(np.float32) / 255.0
 
 
+def corner_ao(side1, side2, corner):
+    """Classic voxel AO: how open a vertex is, from its two side neighbours and the diagonal."""
+    level = 3 - (side1.astype(np.int64) + side2 + corner)
+    level[side1 & side2] = 0
+    return AO_CURVE[level]
+
+
 class Canvas:
     """The subset of SDL's renderer/texture API the UI code uses, drawing onto a
     transparent pygame surface instead. Lets chat.py and the HUD stay as they were."""
@@ -194,6 +211,20 @@ class Canvas:
         self.pg.draw.rect(self.surface, color, self.pg.Rect(rect), 1)
 
 
+def quads_to_buffers(corners, colors, normals, ao):
+    """corners [n,4,3], colors [n,3], normals [n,3], ao [n,4] -> vertex bytes, index bytes.
+    Each quad is split along the diagonal that keeps AO gradients smooth."""
+    n = len(corners)
+    uv = np.broadcast_to(np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32), (n, 4, 2))
+    vcol = colors[:, None, :] * ao[:, :, None]
+    vnorm = np.broadcast_to(normals[:, None, :], (n, 4, 3))
+    verts = np.concatenate([corners, vcol, vnorm, uv], 2).astype(np.float32)
+    flip = (ao[:, 0] + ao[:, 2]) < (ao[:, 1] + ao[:, 3])
+    pattern = np.where(flip[:, None], np.array([1, 2, 3, 1, 3, 0]), np.array([0, 1, 2, 0, 2, 3]))
+    idx = (np.arange(n, dtype=np.uint32)[:, None] * 4 + pattern.astype(np.uint32)).ravel()
+    return verts.tobytes(), idx.astype(np.uint32).tobytes()
+
+
 class Renderer3D:
     def __init__(self, world, size):
         self.world = world
@@ -205,7 +236,9 @@ class Renderer3D:
         self.overlay_vao = self.ctx.vertex_array(self.overlay_prog, [(self.ctx.buffer(quad), "2f", "in_pos")])
         self.overlay_tex = None
         self.size = size
-        self.ppb = 32.0  # pixels per block (zoom)
+        self.ppb = 32.0                  # zoom: pixels per block
+        self.yaw = math.radians(45)      # camera sits south-east of the player
+        self.pitch = math.radians(38)
         self.mvp = np.identity(4)
         self.chunks = {}
         self.heights = np.array(world.height, dtype=np.int64)
@@ -223,30 +256,37 @@ class Renderer3D:
     def build_chunk(self, cx, cy):
         w = self.world
         x1, y1 = min(cx + CHUNK, GRID_W), min(cy + CHUNK, GRID_H)
-        H = np.array([row[cx:x1] for row in w.height[cy:y1]], dtype=np.int64)
+        # heights with a one-column border (0 outside the world) so neighbours are plain slices
+        P = np.zeros((y1 - cy + 2, x1 - cx + 2), dtype=np.int64)
+        gy0, gy1, gx0, gx1 = max(cy - 1, 0), min(y1 + 1, GRID_H), max(cx - 1, 0), min(x1 + 1, GRID_W)
+        P[gy0 - (cy - 1):gy1 - (cy - 1), gx0 - (cx - 1):gx1 - (cx - 1)] = self.heights[gy0:gy1, gx0:gx1]
+        H = P[1:-1, 1:-1]
+        N, S, W, E = P[:-2, 1:-1], P[2:, 1:-1], P[1:-1, :-2], P[1:-1, 2:]
+        NW, NE, SW, SE = P[:-2, :-2], P[:-2, 2:], P[2:, :-2], P[2:, 2:]
         T = np.array([row[cx:x1] for row in w.top[cy:y1]], dtype=np.int64)
         ys, xs = np.mgrid[cy:y1, cx:x1]
-        # neighbours to the east and south (0 at the world edge, so the edge shows its side)
-        east = np.zeros_like(H)
-        east[:, :-1] = H[:, 1:]
-        if x1 < GRID_W:
-            east[:, -1] = [w.height[y][x1] for y in range(cy, y1)]
-        south = np.zeros_like(H)
-        south[:-1, :] = H[1:, :]
-        if y1 < GRID_H:
-            south[-1, :] = w.height[y1][cx:x1]
 
-        quads = []  # (corners[n,4,3], color[n,3], uv corners)
-        # tops
+        corners_l, colors_l, normals_l, ao_l = [], [], [], []
+
+        # tops: corners NW, NE, SE, SW (world), AO from the columns around each corner
         x, y, h = xs.ravel(), ys.ravel(), H.ravel()
-        tint = (0.88 + 0.12 * np.clip(h / (MAX_HEIGHT - 4), 0, 1)).astype(np.float32)[:, None]
-        color = (COLOR_TABLE[T.ravel()] + jitter(x, y)[:, None]) * tint * TOP_LIGHT
         X, Y, Z = x.astype(np.float32), -y.astype(np.float32), h.astype(np.float32)
-        corners = np.stack([np.stack([X, Y, Z], 1), np.stack([X + 1, Y, Z], 1),
-                            np.stack([X + 1, Y - 1, Z], 1), np.stack([X, Y - 1, Z], 1)], 1)
-        quads.append((corners, color))
-        # sides, one quad per exposed block so each shows its own layer
-        for neighbour, light, side in ((east, EAST_LIGHT, "east"), (south, SOUTH_LIGHT, "south")):
+        corners_l.append(np.stack([np.stack([X, Y, Z], 1), np.stack([X + 1, Y, Z], 1),
+                                   np.stack([X + 1, Y - 1, Z], 1), np.stack([X, Y - 1, Z], 1)], 1))
+        colors_l.append(COLOR_TABLE[T.ravel()] + jitter(x, y)[:, None])
+        normals_l.append(np.broadcast_to(np.array([0, 0, 1], dtype=np.float32), (len(x), 3)))
+        hi = lambda a: (a > H).ravel()  # noqa: E731
+        ao_l.append(np.stack([corner_ao(hi(N), hi(W), hi(NW)), corner_ao(hi(N), hi(E), hi(NE)),
+                              corner_ao(hi(S), hi(E), hi(SE)), corner_ao(hi(S), hi(W), hi(SW))], 1))
+
+        # sides: one quad per exposed block, so each shows its own layer
+        sides = (
+            (E, (1, 0, 0), lambda X, Y, Z: [(X + 1, Y, Z), (X + 1, Y - 1, Z), (X + 1, Y - 1, Z + 1), (X + 1, Y, Z + 1)]),
+            (W, (-1, 0, 0), lambda X, Y, Z: [(X, Y - 1, Z), (X, Y, Z), (X, Y, Z + 1), (X, Y - 1, Z + 1)]),
+            (S, (0, -1, 0), lambda X, Y, Z: [(X, Y - 1, Z), (X + 1, Y - 1, Z), (X + 1, Y - 1, Z + 1), (X, Y - 1, Z + 1)]),
+            (N, (0, 1, 0), lambda X, Y, Z: [(X + 1, Y, Z), (X, Y, Z), (X, Y, Z + 1), (X + 1, Y, Z + 1)]),
+        )
+        for neighbour, normal, quad in sides:
             counts = np.clip(H - neighbour, 0, None).ravel()
             total = int(counts.sum())
             if not total:
@@ -255,35 +295,29 @@ class Renderer3D:
             sy = np.repeat(ys.ravel(), counts)
             sh = np.repeat(H.ravel(), counts)
             st = np.repeat(T.ravel(), counts)
+            base = np.repeat(neighbour.ravel(), counts)
             starts = np.cumsum(counts) - counts
-            sz = np.repeat(neighbour.ravel(), counts) + (np.arange(total) - np.repeat(starts, counts))
+            sz = base + (np.arange(total) - np.repeat(starts, counts))
             kinds = layer_types(st, sh - 1 - sz)
-            for i in np.nonzero([(int(a), int(b)) in w.edited for a, b in zip(sx, sy)])[0] if w.edited else ():
-                kinds[i] = w.block(int(sx[i]), int(sy[i]), int(sz[i]))
-            color = (COLOR_TABLE[kinds] + jitter(sx * 7 + sz, sy)[:, None]) * light
+            if w.edited:
+                for i in np.nonzero([(int(a), int(b)) in w.edited for a, b in zip(sx, sy)])[0]:
+                    kinds[i] = w.block(int(sx[i]), int(sy[i]), int(sz[i]))
             X, Y, Z = sx.astype(np.float32), -sy.astype(np.float32), sz.astype(np.float32)
-            if side == "east":
-                corners = np.stack([np.stack([X + 1, Y, Z], 1), np.stack([X + 1, Y - 1, Z], 1),
-                                    np.stack([X + 1, Y - 1, Z + 1], 1), np.stack([X + 1, Y, Z + 1], 1)], 1)
-            else:
-                corners = np.stack([np.stack([X, Y - 1, Z], 1), np.stack([X + 1, Y - 1, Z], 1),
-                                    np.stack([X + 1, Y - 1, Z + 1], 1), np.stack([X, Y - 1, Z + 1], 1)], 1)
-            quads.append((corners, color))
+            corners_l.append(np.stack([np.stack(p, 1) for p in quad(X, Y, Z)], 1))
+            colors_l.append(COLOR_TABLE[kinds] + jitter(sx * 7 + sz, sy)[:, None])
+            normals_l.append(np.broadcast_to(np.array(normal, dtype=np.float32), (total, 3)))
+            # contact shadow: the bottom edge of the lowest exposed block meets the ground in front
+            bottom = np.where(sz == base, 0.62, 1.0).astype(np.float32)
+            ao_l.append(np.stack([bottom, bottom, np.ones(total, np.float32), np.ones(total, np.float32)], 1))
 
-        corners = np.concatenate([q[0] for q in quads])
-        colors = np.concatenate([q[1] for q in quads]).astype(np.float32)
-        n = len(corners)
-        uv = np.tile(np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32), (n, 1, 1))
-        verts = np.concatenate([corners, np.repeat(colors[:, None, :], 4, 1), uv], 2).astype(np.float32)
-        base = (np.arange(n, dtype=np.uint32) * 4)[:, None]
-        idx = (base + np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32)).ravel()
+        verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
+                                      np.concatenate(normals_l), np.concatenate(ao_l))
         old = self.chunks.pop((cx, cy), None)
         if old:
             old.release()
-        vbo = self.ctx.buffer(verts.tobytes())
-        ibo = self.ctx.buffer(idx.tobytes())
-        vao = self.ctx.vertex_array(self.world_prog, [(vbo, "3f 3f 2f", "in_pos", "in_color", "in_uv")], ibo)
-        self.chunks[(cx, cy)] = vao
+        vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
+        self.chunks[(cx, cy)] = self.ctx.vertex_array(
+            self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], ibo)
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
@@ -295,26 +329,38 @@ class Renderer3D:
         self.heights = new
         dirty = set()
         for y, x in changed:
-            # a column's own faces, and the east/south faces of its west/north neighbours
-            for nx, ny in ((x, y), (x - 1, y), (x, y - 1)):
-                if 0 <= nx < GRID_W and 0 <= ny < GRID_H:
-                    dirty.add((nx // CHUNK * CHUNK, ny // CHUNK * CHUNK))
+            # its own faces, its neighbours' side faces and the AO of every column around it
+            for ny in (y - 1, y, y + 1):
+                for nx in (x - 1, x, x + 1):
+                    if 0 <= nx < GRID_W and 0 <= ny < GRID_H:
+                        dirty.add((nx // CHUNK * CHUNK, ny // CHUNK * CHUNK))
         for cx, cy in dirty:
             self.build_chunk(cx, cy)
 
     # --- camera ------------------------------------------------------------------------
 
+    def orbit(self, d_yaw, d_pitch):
+        self.yaw = (self.yaw + d_yaw) % (2 * math.pi)
+        self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + d_pitch))
+
+    def ground_axes(self):
+        """(forward, right) on the ground in world axes: where screen-up and
+        screen-right point, for walking relative to the camera."""
+        forward = (-math.cos(self.yaw), -math.sin(self.yaw))
+        right = (math.sin(self.yaw), -math.cos(self.yaw))
+        return forward, right
+
     def set_camera(self, x, y, z):
         target = np.array([x, -y, z], dtype=np.float64)
-        d = np.array([math.cos(AZIMUTH) * math.cos(ELEVATION), -math.sin(AZIMUTH) * math.cos(ELEVATION),
-                      math.sin(ELEVATION)])
+        cp = math.cos(self.pitch)
+        d = np.array([math.cos(self.yaw) * cp, -math.sin(self.yaw) * cp, math.sin(self.pitch)])
         eye = target + d * 300.0
         view = look_at(eye, target, np.array([0.0, 0.0, 1.0]))
         sw, sh = self.size
         proj = ortho(sw / 2 / self.ppb, sh / 2 / self.ppb, 1.0, 800.0)
         self.view, self.proj = view, proj
         self.mvp = proj @ view
-        self.eye, self.forward = eye, -d
+        self.eye = eye
 
     def to_screen(self, x, y, z):
         """World point -> window pixel (x, y)."""
@@ -332,19 +378,21 @@ class Renderer3D:
         p0, p1 = p0[:3] / p0[3], p1[:3] / p1[3]
         d = p1 - p0
         d /= np.linalg.norm(d)
-        # back to world axes (y south)
         return np.array([p0[0], -p0[1], p0[2]]), np.array([d[0], -d[1], d[2]])
 
     def pick_column(self, mx, my):
-        """The column the mouse points at, walking the ray through the column grid
-        (2D DDA) from the height of the tallest possible column down to the ground.
-        Returns (x, y) or None."""
+        """The column the mouse points at: walk the ray through the column grid (2D DDA)
+        and stop at the first column the ray is below the top of. Returns (x, y) or None."""
         o, d = self.mouse_ray(mx, my)
-        if d[2] >= -1e-6:
-            return None
         w = self.world
-        t = (MAX_HEIGHT + 1 - o[2]) / d[2]        # where the ray comes down through the top
-        t_end = (0 - o[2]) / d[2]                 # and where it reaches the bottom
+        top = MAX_HEIGHT + 1
+        if d[2] < -1e-9:
+            t = max(0.0, (top - o[2]) / d[2])      # skip the empty air above the tallest column
+            t_end = (0 - o[2]) / d[2]
+        else:
+            t, t_end = 0.0, 600.0
+        if t_end <= t:
+            return None
         px, py = o[0] + d[0] * t, o[1] + d[1] * t
         cx, cy = math.floor(px), math.floor(py)
         step_x, step_y = (1 if d[0] > 0 else -1), (1 if d[1] > 0 else -1)
@@ -355,7 +403,7 @@ class Renderer3D:
             t_exit = min(next_x, next_y, t_end)
             if w.inside(cx, cy):
                 h = w.height[cy][cx]
-                if o[2] + d[2] * t_exit <= h:  # the ray is below this column's top when it leaves it
+                if min(o[2] + d[2] * t, o[2] + d[2] * t_exit) <= h:
                     return cx, cy
             t = t_exit
             if next_x < next_y:
@@ -387,23 +435,26 @@ class Renderer3D:
         return out
 
     def box(self, x, y, z, w, h, color):
-        """Vertices for a box centred on (x, y) with its bottom at z. Only the top, east and
-        south faces: the camera never sees the others, and leaving them out keeps the
-        silhouette pass from tinting a character through its own back faces."""
+        """World-format vertices (6 per face, no index) for a character box centred on
+        (x, y) with its bottom at z: top and four sides."""
         x0, x1, y0, y1 = x - w / 2, x + w / 2, -(y - w / 2), -(y + w / 2)
         z0, z1 = z, z + h
-        c = np.array(color, dtype=np.float32) / 255.0
+        c = list(np.array(color, dtype=np.float32) / 255.0)
         faces = [
-            ([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], 1.0),    # top
-            ([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], 0.80),   # east
-            ([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], 0.64),   # south
+            ([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1)),
+            ([(x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)], (1, 0, 0)),
+            ([(x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)], (-1, 0, 0)),
+            ([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], (0, -1, 0)),
+            ([(x1, y0, z0), (x0, y0, z0), (x0, y0, z1), (x1, y0, z1)], (0, 1, 0)),
         ]
         out = []
-        for quad, light in faces:
+        for quad, normal in faces:
             a, b, cc, d = quad
             for p in (a, b, cc, a, cc, d):
                 out.extend(p)
-                out.extend(c * light)
+                out.extend(c)
+                out.extend(normal)
+                out.extend((0.5, 0.5))
         return out
 
     def frame(self, characters, show_grid, canvas, hover=None):
@@ -416,7 +467,8 @@ class Renderer3D:
         ctx.disable(moderngl.BLEND)
         mvp = self.mvp.T.astype(np.float32).tobytes()  # column-major for GL
         self.world_prog["mvp"].write(mvp)
-        self.world_prog["grid"].value = 1.0 if show_grid and self.ppb >= 12 else 0.0
+        self.world_prog["sun"].value = tuple(SUN)
+        self.world_prog["grid"].value = 1.0 if show_grid else 0.0
         for vao in self.chunks.values():
             vao.render()
 
@@ -427,18 +479,20 @@ class Renderer3D:
             verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
         if verts:
             vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes())
-            vao = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f", "in_pos", "in_color")])
-            self.flat_prog["mvp"].write(mvp)
-            self.flat_prog["alpha"].value = 1.0
+            self.world_prog["grid"].value = 0.0
+            vao = ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")])
             vao.render()
+            vao.release()
             # silhouettes where a character is hidden behind terrain
+            sil = ctx.vertex_array(self.flat_prog, [(vbo, "3f 3f 3x4 2x4", "in_pos", "in_color")])
             ctx.enable(moderngl.BLEND)
             ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
             ctx.depth_func = ">"
+            self.flat_prog["mvp"].write(mvp)
             self.flat_prog["alpha"].value = 0.35
-            vao.render()
+            sil.render()
             ctx.depth_func = "<"
-            vao.release()
+            sil.release()
             vbo.release()
 
         if hover:
@@ -465,7 +519,7 @@ class Renderer3D:
                 self.overlay_tex.release()
             self.overlay_tex = ctx.texture(size, 4)
             self.overlay_tex.filter = moderngl.NEAREST, moderngl.NEAREST
-            # the surface's own byte order (BGRA on Windows), so no conversion per frame
+            # the surface's own byte order (BGRA on Windows), so no conversion per frame:
             # output channel R/G/B/A <- the byte (texture component) that holds it
             byte = {0xFF << (8 * i): "RGBA"[i] for i in range(4)}
             self.overlay_tex.swizzle = "".join(byte[m] for m in surf.get_masks())

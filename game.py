@@ -7,6 +7,7 @@ Controls:
     Shift               run
     Space               jump (J toggles autojump up one-block steps)
     Mouse wheel         zoom
+    Right mouse drag    rotate the camera
     Hover a block       see what it is
     Click stone         pick it up; click elsewhere to place it
     T / Enter           open the chat (Enter send, Esc cancel)
@@ -134,7 +135,7 @@ class Hud:
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.font = pygame.font.SysFont("consolas", 18)
         self.help = self.Texture.from_surface(canvas, self.font.render(
-            "WASD walk  Shift run  Space jump  wheel zoom  click stone  T chat  G grid  Esc quit",
+            "WASD walk  Shift run  Space jump  right-drag rotate  wheel zoom  click stone  T chat  Esc quit",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
@@ -237,6 +238,7 @@ def main():
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
+    rotating = False  # right mouse button held
     autojump = True  # the player hops up one-block steps by walking into them (J toggles)
 
     def block_action(tx, ty):
@@ -329,10 +331,14 @@ def main():
                     log.info("autojump %s", "on" if autojump else "off")
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
+                rotating = True  # hold the right button and drag to orbit the camera
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 3:
+                rotating = False
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
-                if event.button == 1 and mouse_on(npc, mx, my):
+                if mouse_on(npc, mx, my):
                     chat.open()
                 else:
                     target = view.pick_column(mx, my)
@@ -341,7 +347,10 @@ def main():
             elif event.type == pygame.MOUSEWHEEL:
                 zoom = max(ZOOM_MIN, min(ZOOM_MAX, zoom + event.y * 4))
             elif event.type == pygame.MOUSEMOTION:
-                mouse_moved_at, mouse_inside = now, True
+                if rotating:
+                    view.orbit(-event.rel[0] * 0.006, event.rel[1] * 0.005)
+                else:
+                    mouse_moved_at, mouse_inside = now, True
             elif event.type == pygame.WINDOWLEAVE:
                 mouse_inside = False
 
@@ -356,9 +365,9 @@ def main():
                 dx, dy, run = (1 if (bench_frames // 60) % 2 == 0 else -1), 1, True
             if keys[pygame.K_SPACE]:
                 player.jump()
-            # keys follow the screen: the camera looks north-west, so screen-up is
-            # north-west in the world and screen-right is north-east
-            dx, dy = dx + dy, dy - dx
+            # keys follow the camera: W walks towards screen-up, D towards screen-right
+            (fx, fy), (rx, ry) = view.ground_axes()
+            dx, dy = dx * rx - dy * fx, dx * ry - dy * fy
             if dx or dy:
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
@@ -407,7 +416,7 @@ def main():
         # UI: everything 2D goes on the canvas, which the renderer draws over the 3D
         canvas.clear_canvas()
         hover = None
-        hover_alpha = 0.0 if not mouse_inside or hovering else \
+        hover_alpha = 0.0 if not mouse_inside or hovering or rotating else \
             max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
         if hover_alpha > 0:
             target = view.pick_column(mx, my)

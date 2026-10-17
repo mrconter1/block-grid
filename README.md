@@ -16,10 +16,11 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 
 | Key | Action |
 |---|---|
-| WASD / arrows | walk (follows the screen: W is up) |
+| WASD / arrows | walk (follows the camera: W is away from it) |
 | Shift | run |
 | Space | jump; J toggles autojump up one-block steps |
 | Mouse wheel | zoom |
+| Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
 | Hover a block | its type, coordinates and height |
 | Click stone | pick up its top block; click another column to place it |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
