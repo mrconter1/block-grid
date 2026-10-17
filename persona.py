@@ -82,7 +82,7 @@ def ascii_map(world, cx, cy, marks):
             if (tx, ty) in marks:
                 row.append(marks[(tx, ty)])
             elif 0 <= tx < GRID_W and 0 <= ty < GRID_H:
-                row.append(MAP_CHARS[TILE_NAMES[world[ty][tx]]])
+                row.append(MAP_CHARS[TILE_NAMES[world.top[ty][tx]]])
             else:
                 row.append(" ")
         rows.append("".join(row))

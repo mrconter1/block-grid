@@ -24,8 +24,8 @@ import gamelog
 import persona
 from brain import Brain
 from llm import DEFAULT_MODEL, load_env
-from world import (CHAR_SIZE, DIRT, GRID_H, GRID_W, RUN_SPEED, SOLID, STONE, TILE_COLORS, TILE_NAMES,
-                   WALK_SPEED, Character,
+from world import (CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, SEA_LEVEL, STONE, TILE_COLORS,
+                   TILE_NAMES, WALK_SPEED, WATER, Character,
                    generate_world, shade)
 from body import Body
 
@@ -97,11 +97,12 @@ class WorldView:
     def __init__(self, pygame, renderer, world):
         from pygame._sdl2.video import Texture
         self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
+        self.world = world
         self.base = base = pygame.Surface((GRID_W, GRID_H))
         with pygame.PixelArray(base) as px:
             for y in range(GRID_H):
                 for x in range(GRID_W):
-                    px[x, y] = shade(TILE_COLORS[world[y][x]], x, y)
+                    px[x, y] = self.column_color(x, y)
         self.world_tex = Texture.from_surface(renderer, base)
         self.char_tex = {}
         self.status_font = pygame.font.SysFont("segoeui", 13)
@@ -115,6 +116,17 @@ class WorldView:
             box.fill((0, 0, 0, 150))
             box.blit(surf, (6, 1))
             self.labels[text] = Texture.from_surface(renderer, box)
+
+    def column_color(self, x, y):
+        """Top-down colour of a column: brighter the higher it is, with a shadow
+        where it is lower than its northern neighbour, so terraces show."""
+        w = self.world
+        h = w.height[y][x]
+        light = 0.55 + 0.45 * max(0.0, min(1.0, (h - SEA_LEVEL) / (MAX_HEIGHT - 8 - SEA_LEVEL)))
+        if y > 0:
+            light += 0.07 * max(-3, min(3, h - w.height[y - 1][x]))
+        r, g, b = shade(TILE_COLORS[w.top[y][x]], x, y)
+        return (min(255, int(r * light)), min(255, int(g * light)), min(255, int(b * light)))
 
     def draw_world(self, cam_x, cam_y, tile, show_grid):
         pg, r = self.pygame, self.renderer
@@ -161,9 +173,12 @@ class WorldView:
         tex = self.status_tex
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
 
-    def set_tile(self, tx, ty, kind):
-        """Redraw one block after the world changed (one pixel in the world texture)."""
-        self.base.set_at((tx, ty), shade(TILE_COLORS[kind], tx, ty))
+    def set_tile(self, tx, ty):
+        """Redraw one column after the world changed (and the one south of it,
+        whose shadow depends on it)."""
+        for y in (ty, ty + 1):
+            if y < GRID_H:
+                self.base.set_at((tx, y), self.column_color(tx, y))
         # whole texture: updating just a 1x1 area silently does nothing in pygame-ce 2.5.7,
         # and 250x250 pixels once per click costs nothing
         self.world_tex.update(self.base)
@@ -259,6 +274,8 @@ def main():
     hud = Hud(pygame, renderer)
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
     npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
+    for c in (player, npc):
+        c.z = float(c.floor(world))
     body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
     game_time = 0.0
@@ -293,6 +310,7 @@ def main():
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
+    autojump = True  # the player hops up one-block steps by walking into them (J toggles)
 
     def block_action(tx, ty):
         """What a click on block (tx, ty) would do: ("pick" | "place" | None, reason)."""
@@ -300,10 +318,10 @@ def main():
             return None, ""
         if ((tx + 0.5 - player.x) ** 2 + (ty + 0.5 - player.y) ** 2) ** 0.5 > REACH:
             return None, "too far"
-        kind = world[ty][tx]
-        if kind == STONE:
+        kind = world.top[ty][tx]
+        if kind == STONE and world.height[ty][tx] > 1:
             return "pick", "click: pick up"
-        if kind in SOLID or not stones:
+        if kind == WATER or not stones or world.height[ty][tx] >= MAX_HEIGHT:
             return None, ""
         reach = 0.5 + CHAR_SIZE / 2
         if any(abs(c.x - tx - 0.5) < reach and abs(c.y - ty - 0.5) < reach for c in (player, npc)):
@@ -314,15 +332,16 @@ def main():
         nonlocal stones
         action, _ = block_action(tx, ty)
         if action == "pick":
-            world[ty][tx] = DIRT  # the ground under the stone
+            world.remove_top(tx, ty)
             stones += 1
         elif action == "place":
-            world[ty][tx] = STONE
+            world.place_top(tx, ty, STONE)
             stones -= 1
         else:
             return
-        view.set_tile(tx, ty, world[ty][tx])
-        log.info("%s stone at (%d, %d), carrying %d", "picked up" if action == "pick" else "placed", tx, ty, stones)
+        view.set_tile(tx, ty)
+        log.info("%s stone at (%d, %d), column now %d high, carrying %d",
+                 "picked up" if action == "pick" else "placed", tx, ty, world.height[ty][tx], stones)
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
     # a millisecond or so around that, and feeding the wobble into movement makes
@@ -366,6 +385,9 @@ def main():
                     running = False
                 elif event.key == pygame.K_g:
                     show_grid = not show_grid
+                elif event.key == pygame.K_j:
+                    autojump = not autojump
+                    log.info("autojump %s", "on" if autojump else "off")
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
@@ -391,13 +413,19 @@ def main():
             run = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
             if bench:
                 dx, dy, run = (1 if (bench_frames // 60) % 2 == 0 else -1), 1, True
+            if keys[pygame.K_SPACE]:
+                player.jump()
             if dx or dy:
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
+                if autojump and player.step_ahead(world, dx / norm, dy / norm):
+                    player.jump()
                 player.move(world, dx / norm * speed * dt, dy / norm * speed * dt)
+        player.physics(world, dt)
         # Claude: the body runs its program one frame, the brain turns news into actions
         game_time += dt
         body.tick(dt, game_time)
+        npc.physics(world, dt)
         while not body.said.empty():
             speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
         while not body.events.empty():
@@ -446,13 +474,15 @@ def main():
             action, hint = block_action(htx, hty)
             color = (120, 255, 140) if action else (150, 150, 150) if hint == "too far" else (255, 255, 255)
             view.draw_hover(htx, hty, cam_x, cam_y, tile, hover_alpha, color)
-            view.draw_tooltip(f"{TILE_NAMES[world[hty][htx]]}  ({htx}, {hty})" + (f"   {hint}" if hint else ""),
+            view.draw_tooltip(f"{TILE_NAMES[world.top[hty][htx]]}  ({htx}, {hty})  height {world.height[hty][htx]}"
+                              + (f"   {hint}" if hint else ""),
                               mx + 16, my + 18, hover_alpha)
         chat.draw_bubble(id(player), pcx, ptop - 4)
         chat.draw_bubble(id(npc), cx, top - 26)
         fps = 1 / refresh if refresh else 0
         hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}   tile {int(player.x)},{int(player.y)}"
-                 f"   zoom {tile}px   {fps:.0f} fps   stone x{stones}", now)
+                 f"  z {player.z:4.1f}   zoom {tile}px   {fps:.0f} fps   stone x{stones}"
+                 f"   autojump {'on' if autojump else 'off'} (J)", now)
         chat.draw()
         work = time.perf_counter() - now
         renderer.present()

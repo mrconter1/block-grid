@@ -136,7 +136,7 @@ class Body:
         def tile(x, y):
             tx, ty = math.floor(x), math.floor(y)
             if 0 <= tx < GRID_W and 0 <= ty < GRID_H:
-                return TILE_NAMES[body.world[ty][tx]]
+                return TILE_NAMES[body.world.top[ty][tx]]
             return None
 
         def others():
