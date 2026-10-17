@@ -23,6 +23,8 @@ from world import (CHAR_HEIGHT, CHAR_SIZE, DIRT, GRASS, GRID_H, GRID_W, MAX_HEIG
 
 CHUNK = 32
 PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
+FOV = math.radians(50)
+DISTANCE_MIN, DISTANCE_MAX = 6.0, 120.0   # camera distance from the player, in blocks
 # 0..3 open sides at a corner; the shader turns colours into linear light (gamma 2.2),
 # so these become about 0.49 / 0.65 / 0.81 / 1.0 of the light
 AO_CURVE = np.array([0.72, 0.82, 0.91, 1.0], dtype=np.float32)
@@ -62,7 +64,7 @@ WORLD_FS = """
 #version 330
 uniform float grid;
 uniform vec3 sun;
-uniform vec3 view_dir;      // from the camera into the scene
+uniform vec3 eye;           // camera position
 uniform vec3 focus;         // the player, for distance haze
 uniform vec3 sky_horizon;
 uniform float fog_start;
@@ -100,7 +102,7 @@ void main() {
     vec3 color = albedo * (sun_light + sky_light);
     // water: a sun glint
     if (v_color.b > v_color.r * 1.6 && v_color.b > v_color.g * 1.15 && n.z > 0.5) {
-        vec3 h = normalize(sun - view_dir);
+        vec3 h = normalize(sun + normalize(eye - v_pos));
         color += vec3(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 90.0) * 1.6 * shadow;
     }
     color = aces(color * 0.6);
@@ -216,6 +218,16 @@ def ortho(half_w, half_h, near, far):
     return m
 
 
+def perspective(fov, aspect, near, far):
+    f = 1 / math.tan(fov / 2)
+    m = np.zeros((4, 4), dtype=np.float64)
+    m[0, 0], m[1, 1] = f / aspect, f
+    m[2, 2] = (far + near) / (near - far)
+    m[2, 3] = 2 * far * near / (near - far)
+    m[3, 2] = -1.0
+    return m
+
+
 def layer_types(top, depth):
     """Vectorised world.layer_below: block type `depth` under a column's top."""
     out = np.full(top.shape, STONE, dtype=np.int64)
@@ -326,7 +338,7 @@ class Renderer3D:
         self.sky_vao = self.ctx.vertex_array(self.sky_prog, [(quad_buf, "2f", "in_pos")])
         self.overlay_tex = None
         self.size = size
-        self.ppb = 32.0                  # zoom: pixels per block
+        self.distance = 30.0             # zoom: camera distance from the player
         self.yaw = math.radians(45)      # camera sits south-east of the player
         self.pitch = math.radians(38)
         self.mvp = np.identity(4)
@@ -432,6 +444,10 @@ class Renderer3D:
 
     # --- camera ------------------------------------------------------------------------
 
+    def zoom(self, steps):
+        """Mouse wheel: each step moves the camera 12% closer (or further)."""
+        self.distance = max(DISTANCE_MIN, min(DISTANCE_MAX, self.distance * 0.88 ** steps))
+
     def orbit(self, d_yaw, d_pitch):
         self.yaw = (self.yaw + d_yaw) % (2 * math.pi)
         self.pitch = max(PITCH_MIN, min(PITCH_MAX, self.pitch + d_pitch))
@@ -447,16 +463,16 @@ class Renderer3D:
         target = np.array([x, -y, z], dtype=np.float64)
         cp = math.cos(self.pitch)
         d = np.array([math.cos(self.yaw) * cp, -math.sin(self.yaw) * cp, math.sin(self.pitch)])
-        eye = target + d * 300.0
+        eye = target + d * self.distance
         view = look_at(eye, target, np.array([0.0, 0.0, 1.0]))
         sw, sh = self.size
-        proj = ortho(sw / 2 / self.ppb, sh / 2 / self.ppb, 1.0, 800.0)
+        proj = perspective(FOV, sw / max(1, sh), 0.3, 900.0)
         self.view, self.proj = view, proj
         self.mvp = proj @ view
         self.eye = eye
-        self.view_dir = -d
         self.focus = target
-        self.set_light(target, max(sw, sh) / 2 / self.ppb)
+        # shadows matter most near the player; cover roughly what fills the screen around them
+        self.set_light(target, self.distance * math.tan(FOV / 2) * 2.2 * sw / max(1, sh) + 10)
 
     def set_light(self, target, view_half):
         """Orthographic sun camera around the player, big enough for what is on screen,
@@ -608,7 +624,7 @@ class Renderer3D:
         prog["mvp"].write(mvp)
         prog["light_mvp"].write(light_mvp)
         prog["sun"].value = tuple(SUN)
-        prog["view_dir"].value = tuple(self.view_dir)
+        prog["eye"].value = tuple(self.eye)
         prog["focus"].value = tuple(self.focus)
         prog["sky_horizon"].value = SKY_HORIZON
         prog["fog_start"].value = FOG_START

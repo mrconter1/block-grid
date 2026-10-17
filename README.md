@@ -19,7 +19,7 @@ Opens maximized on the middle monitor (monitors ordered left to right).
 | WASD / arrows | walk (follows the camera: W is away from it) |
 | Shift | run |
 | Space | jump; J toggles autojump up one-block steps |
-| Mouse wheel | zoom |
+| Mouse wheel | camera distance (zoom) |
 | Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
 | Hover a block | its type, coordinates and height |
 | Click stone | pick up its top block; click another column to place it |

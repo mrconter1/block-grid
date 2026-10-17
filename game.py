@@ -31,7 +31,6 @@ from llm import DEFAULT_MODEL, load_env
 from world import (CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
 
-ZOOM_MIN, ZOOM_MAX = 8, 64      # pixels per block
 REACH = 5.0  # blocks; how far away the player can pick up and place
 NPC_NAME = "Claude"
 PLAYER_NAME = "Rasmus"
@@ -233,7 +232,6 @@ def main():
             if d <= HEAR_RADIUS:
                 brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
 
-    zoom = 32
     show_grid = False  # G turns block edges on
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
@@ -288,10 +286,10 @@ def main():
 
     # --bench: sweep every zoom level while running diagonally and report how
     # long frames took (refresh to refresh) and how many missed a refresh.
-    bench_zooms = list(range(ZOOM_MIN, ZOOM_MAX + 1, 8))
+    bench_zooms = [8, 15, 30, 50, 80, 120]   # camera distances
     bench_frames, bench_times, bench_work, bench_log = 0, [], [], []
     if bench:
-        zoom = bench_zooms[0]
+        view.distance = bench_zooms[0]
 
     running = True
     while running:
@@ -302,7 +300,6 @@ def main():
             refresh = sorted(frame_times)[15]
         dt = refresh if abs(raw_dt - refresh) < refresh * 0.25 else min(raw_dt, 0.05)
 
-        view.ppb = zoom
         view.set_camera(player.x, player.y, player.z + 1.0)
 
         for event in pygame.event.get():
@@ -345,7 +342,7 @@ def main():
                     if target:
                         click_block(*target)
             elif event.type == pygame.MOUSEWHEEL:
-                zoom = max(ZOOM_MIN, min(ZOOM_MAX, zoom + event.y * 4))
+                view.zoom(event.y)
             elif event.type == pygame.MOUSEMOTION:
                 if rotating:
                     view.orbit(-event.rel[0] * 0.006, event.rel[1] * 0.005)
@@ -438,7 +435,7 @@ def main():
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
         fps = 1 / refresh if refresh else 0
-        hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   zoom {zoom}px   {fps:.0f} fps"
+        hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   camera {view.distance:.0f}   {fps:.0f} fps"
                  f"   stone x{stones}   autojump {'on' if autojump else 'off'} (J)", now)
         chat.draw()
 
@@ -453,7 +450,7 @@ def main():
                 bench_work.append(work * 1000)
             if bench_frames >= 300:
                 bench_times.sort()
-                bench_log.append((zoom, max(bench_work), sorted(bench_work)[len(bench_work) // 2],
+                bench_log.append((view.distance, max(bench_work), sorted(bench_work)[len(bench_work) // 2],
                                   bench_times[len(bench_times) // 2], bench_times[-1],
                                   sum(t > 1.5 * refresh * 1000 for t in bench_times)))
                 bench_frames, bench_times, bench_work = 0, [], []
@@ -461,14 +458,14 @@ def main():
                 if len(bench_log) == len(bench_zooms):
                     running = False
                 else:
-                    zoom = bench_zooms[len(bench_log)]
+                    view.distance = bench_zooms[len(bench_log)]
 
     window_size = pygame.display.get_window_size()
     pygame.quit()
     if bench:
         print(f"window {window_size[0]}x{window_size[1]}, refresh {1 / refresh:.1f} Hz")
         for z, work, work_med, med, worst, missed in bench_log:
-            print(f"zoom {z:2d}px  cpu per frame median {work_med:4.2f} max {work:5.2f} ms  frame median "
+            print(f"camera {z:5.0f}  cpu per frame median {work_med:4.2f} max {work:5.2f} ms  frame median "
                   f"{med:5.2f} ms  worst {worst:5.2f} ms  missed refreshes: {missed}")
 
 
