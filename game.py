@@ -6,8 +6,9 @@ Controls:
     WASD / arrow keys   walk
     Shift               run
     Space               jump
-    Mouse wheel         zoom
-    Right mouse drag    rotate the camera
+    Ctrl + mouse        rotate the camera
+    Ctrl + wheel        zoom
+    Mouse wheel         step through the item bar
     Hover a block       see what it is
     Hold left click     break the block (drops are picked up by walking near)
     Right click         place the selected block against the face you point at
@@ -143,7 +144,7 @@ class Hud:
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.font = font(pygame, "consolas", 18)
         self.help = self.Texture.from_surface(canvas, self.font.render(
-            "WASD walk  Space jump  hold left break  right click place  1-9 slot  E inventory  right-drag rotate  T chat",
+            "WASD walk  Space jump  hold left break  right click place  wheel/1-9 slot  E inventory  Ctrl+mouse rotate  Ctrl+wheel zoom  T chat",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
@@ -322,7 +323,7 @@ def main():
         "selected": lambda: npc_inv.selected, "select": npc_select,
     }
     # right mouse button: a drag rotates the camera, a click (barely moving) places a block
-    rotating, rotate_from, rotate_drag = False, (0, 0), 0
+    rotating, rotate_from = False, (0, 0)  # Ctrl held: the mouse turns the camera
 
     def within_reach(x, y, z):
         """Is the centre of cell (x, y, z) within reach of the player's eyes?"""
@@ -422,21 +423,23 @@ def main():
                     show_grid = not show_grid
                 elif event.key == pygame.K_F3:
                     show_debug = not show_debug
+                elif event.key in (pygame.K_LCTRL, pygame.K_RCTRL) and not inv_ui.open and not rotating:
+                    # hold Ctrl and move the mouse to turn the camera: the cursor hides and the
+                    # mouse reports raw movement, so it never stops at the screen edge
+                    rotating, rotate_from = True, pygame.mouse.get_pos()
+                    pygame.mouse.set_relative_mode(True)
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-                # hold the right button and drag to orbit the camera: the cursor hides and the
-                # mouse reports raw movement, so it never stops at the screen edge
-                rotating, rotate_from, rotate_drag = True, event.pos, 0
-                pygame.mouse.set_relative_mode(True)
-            elif event.type == pygame.MOUSEBUTTONUP and event.button == 3 and rotating:
+                if not inv_ui.open:
+                    hit = view.pick_block(*event.pos)
+                    if hit:
+                        place_block(hit)
+            elif ((event.type == pygame.KEYUP and event.key in (pygame.K_LCTRL, pygame.K_RCTRL))
+                  or event.type == pygame.WINDOWFOCUSLOST) and rotating:
                 rotating = False
                 pygame.mouse.set_relative_mode(False)
                 pygame.mouse.set_pos(rotate_from)  # the cursor comes back where it was
-                if rotate_drag < 6 and not inv_ui.open:  # hardly moved: a click, not a drag
-                    hit = view.pick_block(*rotate_from)
-                    if hit:
-                        place_block(hit)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
@@ -450,10 +453,12 @@ def main():
                 breaking = False
                 breaker.reset()
             elif event.type == pygame.MOUSEWHEEL:
-                view.zoom(event.y)
+                if pygame.key.get_mods() & pygame.KMOD_CTRL:
+                    view.zoom(event.y)                       # Ctrl + wheel: zoom
+                elif not inv_ui.open:                        # wheel: step through the item bar
+                    player_inv.selected = (player_inv.selected - event.y) % HOTBAR
             elif event.type == pygame.MOUSEMOTION:
                 if rotating:
-                    rotate_drag += abs(event.rel[0]) + abs(event.rel[1])
                     view.orbit(event.rel[0] * 0.006, event.rel[1] * 0.005)
                 else:
                     mouse_moved_at, mouse_inside = now, True

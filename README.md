@@ -19,11 +19,12 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | WASD / arrows | walk (follows the camera: W is away from it) |
 | Shift | run |
 | Space | jump (one block up; two is a wall) |
-| Mouse wheel | camera distance (zoom) |
-| Right mouse drag | rotate the camera (sideways) and tilt it (up/down) |
+| Ctrl + mouse | rotate the camera (sideways) and tilt it (up/down) |
+| Ctrl + wheel | camera distance (zoom) |
+| Mouse wheel | step through the item bar |
 | Hover a block | its type, coordinates and height |
 | Hold left click | break the block you point at (stone 1.5 s, dirt 0.6 s, grass/sand 0.5 s; not water). It drops, and you pick it up by walking near |
-| Right click | place the selected block against the face you point at (a right drag rotates instead) |
+| Right click | place the selected block against the face you point at |
 | 1-9 / click a slot | select a slot in the item bar (bottom middle) |
 | E | inventory: click a stack to pick it up, click a slot to put it down or swap |
 | T / Enter | chat (Enter send, Esc cancel); everyone within 24 blocks hears it |
