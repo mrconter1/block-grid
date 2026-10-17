@@ -1,11 +1,14 @@
-"""Block Grid - a 250x250 tile world with a player you can walk around, and
-Claude (via OpenRouter) running around in it. Talk in the proximity chat:
-whoever is within earshot hears you.
+"""Block Grid - an isometric block world with a player you can walk around, and
+Claude (via OpenRouter) living in it. Talk in the proximity chat: whoever is
+within earshot hears you.
 
 Controls:
     WASD / arrow keys   walk
     Shift               run
+    Space               jump (J toggles autojump up one-block steps)
     Mouse wheel         zoom
+    Hover a block       see what it is
+    Click stone         pick it up; click elsewhere to place it
     T / Enter           open the chat (Enter send, Esc cancel)
     Click Claude        open the chat
     G                   toggle grid lines
@@ -14,22 +17,20 @@ Controls:
 
 import ctypes
 import os
+import random
 import sys
 import time
 
-from chat import HEAR_RADIUS, MUTED, ChatLog
-import random
-
 import gamelog
 import persona
-from brain import Brain
-from llm import DEFAULT_MODEL, load_env
-from world import (CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, SEA_LEVEL, STONE, TILE_COLORS,
-                   TILE_NAMES, WALK_SPEED, WATER, Character,
-                   generate_world, shade)
 from body import Body
+from brain import Brain
+from chat import HEAR_RADIUS, MUTED, ChatLog
+from llm import DEFAULT_MODEL, load_env
+from world import (CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
+                   WALK_SPEED, WATER, Character, generate_world)
 
-TILE_MIN, TILE_MAX = 8, 64
+ZOOM_MIN, ZOOM_MAX = 8, 64      # pixels per block
 REACH = 5.0  # blocks; how far away the player can pick up and place
 NPC_NAME = "Claude"
 PLAYER_NAME = "Rasmus"
@@ -75,36 +76,13 @@ def middle_monitor_rect():
     return rects[(len(rects) - 1) // 2]
 
 
-# --- rendering ----------------------------------------------------------------
-#
-# Everything is drawn on the GPU through SDL's renderer with vsync on, so a
-# frame costs well under a millisecond of CPU and is shown exactly on a
-# monitor refresh. The world is one 250x250 texture (one pixel per tile) that
-# the GPU scales up with nearest-neighbour filtering.
+# --- UI drawn on the canvas over the 3D -----------------------------------------
 
-BG = (20, 20, 26, 255)
+class Labels:
+    """Name labels, status captions and tooltips, each rendered to a texture once."""
 
-
-def character_surface(pygame, size, color, outline):
-    surf = pygame.Surface((size, size), pygame.SRCALPHA)
-    radius = max(2, size // 5)
-    pygame.draw.rect(surf, color, surf.get_rect(), border_radius=radius)
-    pygame.draw.rect(surf, outline, surf.get_rect(), width=max(2, size // 14), border_radius=radius)
-    return surf
-
-
-class WorldView:
-    def __init__(self, pygame, renderer, world):
-        from pygame._sdl2.video import Texture
-        self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
-        self.world = world
-        self.base = base = pygame.Surface((GRID_W, GRID_H))
-        with pygame.PixelArray(base) as px:
-            for y in range(GRID_H):
-                for x in range(GRID_W):
-                    px[x, y] = self.column_color(x, y)
-        self.world_tex = Texture.from_surface(renderer, base)
-        self.char_tex = {}
+    def __init__(self, pygame, canvas):
+        self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.status_font = pygame.font.SysFont("segoeui", 13)
         self.status_tex, self.status_key = None, None
         self.tooltips = {}
@@ -115,85 +93,25 @@ class WorldView:
             box = pygame.Surface((surf.get_width() + 12, surf.get_height() + 2), pygame.SRCALPHA)
             box.fill((0, 0, 0, 150))
             box.blit(surf, (6, 1))
-            self.labels[text] = Texture.from_surface(renderer, box)
+            self.labels[text] = self.Texture.from_surface(canvas, box)
 
-    def column_color(self, x, y):
-        """Top-down colour of a column: brighter the higher it is, with a shadow
-        where it is lower than its northern neighbour, so terraces show."""
-        w = self.world
-        h = w.height[y][x]
-        light = 0.55 + 0.45 * max(0.0, min(1.0, (h - SEA_LEVEL) / (MAX_HEIGHT - 8 - SEA_LEVEL)))
-        if y > 0:
-            light += 0.07 * max(-3, min(3, h - w.height[y - 1][x]))
-        r, g, b = shade(TILE_COLORS[w.top[y][x]], x, y)
-        return (min(255, int(r * light)), min(255, int(g * light)), min(255, int(b * light)))
-
-    def draw_world(self, cam_x, cam_y, tile, show_grid):
-        pg, r = self.pygame, self.renderer
-        sw, sh = r.get_viewport().size
-        r.draw_color = BG
-        r.clear()
-
-        # only the visible tiles, so the GPU never scales the whole world
-        x0, y0 = max(0, cam_x // tile), max(0, cam_y // tile)
-        x1 = min(GRID_W, (cam_x + sw) // tile + 1)
-        y1 = min(GRID_H, (cam_y + sh) // tile + 1)
-        if x1 > x0 and y1 > y0:
-            ox, oy = x0 * tile - cam_x, y0 * tile - cam_y
-            w, h = (x1 - x0) * tile, (y1 - y0) * tile
-            self.world_tex.draw(pg.Rect(x0, y0, x1 - x0, y1 - y0), pg.Rect(ox, oy, w, h))
-            if show_grid and tile >= 12:
-                r.draw_color = BG
-                for x in range(ox + tile - 1, ox + w, tile):
-                    r.fill_rect(pg.Rect(x, oy, 1, h))
-                for y in range(oy + tile - 1, oy + h, tile):
-                    r.fill_rect(pg.Rect(ox, y, w, 1))
-
-    def draw_character(self, char, cam_x, cam_y, tile, color, highlight=False):
-        pg = self.pygame
-        key = (color, tile, highlight)
-        if key not in self.char_tex:
-            outline = (255, 255, 255) if highlight else tuple(c // 5 for c in color)
-            self.char_tex[key] = self.Texture.from_surface(
-                self.renderer, character_surface(pg, int(CHAR_SIZE * tile), color, outline))
-        tex = self.char_tex[key]
-        size = tex.width
-        px, py = int(char.x * tile) - cam_x, int(char.y * tile) - cam_y
-        tex.draw(None, pg.Rect(px - size // 2, py - size // 2, size, size))
-        return px, py - size // 2
+    def draw_label(self, text, cx, bottom):
+        tex = self.labels[text]
+        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - 4, tex.width, tex.height))
+        return bottom - tex.height - 4
 
     def draw_status(self, text, cx, top):
-        """Small caption below a character (top = its bottom edge) saying what it is doing."""
+        """Small caption with its top edge at `top`, saying what a character is doing."""
         if self.status_key != text:
             surf = self.status_font.render(text[:60], True, (255, 255, 255))
             box = self.pygame.Surface((surf.get_width() + 10, surf.get_height()), self.pygame.SRCALPHA)
             box.fill((0, 0, 0, 130))
             box.blit(surf, (5, 0))
-            self.status_tex, self.status_key = self.Texture.from_surface(self.renderer, box), text
+            self.status_tex, self.status_key = self.Texture.from_surface(self.canvas, box), text
         tex = self.status_tex
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + 4, tex.width, tex.height))
 
-    def set_tile(self, tx, ty):
-        """Redraw one column after the world changed (and the one south of it,
-        whose shadow depends on it)."""
-        for y in (ty, ty + 1):
-            if y < GRID_H:
-                self.base.set_at((tx, y), self.column_color(tx, y))
-        # whole texture: updating just a 1x1 area silently does nothing in pygame-ce 2.5.7,
-        # and 250x250 pixels once per click costs nothing
-        self.world_tex.update(self.base)
-
-    def draw_hover(self, tx, ty, cam_x, cam_y, tile, alpha, color=(255, 255, 255)):
-        """Outline around block (tx, ty)."""
-        r, pg = self.renderer, self.pygame
-        r.draw_blend_mode = 1
-        r.draw_color = color + (int(230 * alpha),)
-        x, y = tx * tile - cam_x, ty * tile - cam_y
-        r.draw_rect(pg.Rect(x - 1, y - 1, tile + 1, tile + 1))
-        r.draw_rect(pg.Rect(x, y, tile - 1, tile - 1))
-
     def draw_tooltip(self, text, x, y, alpha):
-        """Small dark box with text, top-left at (x, y), cached per text."""
         tex = self.tooltips.get(text)
         if tex is None:
             surf = self.status_font.render(text, True, (255, 255, 255))
@@ -202,37 +120,31 @@ class WorldView:
             box.blit(surf, (6, 3))
             if len(self.tooltips) > 200:
                 self.tooltips.clear()
-            tex = self.tooltips[text] = self.Texture.from_surface(self.renderer, box)
-        sw, sh = self.renderer.get_viewport().size
+            tex = self.tooltips[text] = self.Texture.from_surface(self.canvas, box)
+        sw, sh = self.canvas.get_viewport().size
         x, y = min(x, sw - tex.width - 4), min(y, sh - tex.height - 4)
         tex.alpha = int(255 * alpha)
         tex.draw(None, self.pygame.Rect(x, y, tex.width, tex.height))
-
-    def draw_label(self, text, cx, bottom):
-        tex = self.labels[text]
-        tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - 4,
-                                        tex.width, tex.height))
 
 
 class Hud:
     """Text is rendered to a texture a few times a second, not every frame."""
 
-    def __init__(self, pygame, renderer):
-        from pygame._sdl2.video import Texture
-        self.pygame, self.renderer, self.Texture = pygame, renderer, Texture
+    def __init__(self, pygame, canvas):
+        self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.font = pygame.font.SysFont("consolas", 18)
-        self.help = Texture.from_surface(renderer, self.font.render(
-            f"WASD/arrows walk  Shift run  wheel zoom  T chat  G grid  Esc quit",
+        self.help = self.Texture.from_surface(canvas, self.font.render(
+            "WASD walk  Shift run  Space jump  wheel zoom  click stone  T chat  G grid  Esc quit",
             True, (200, 200, 200)))
         self.text, self.tex, self.updated = None, None, 0.0
 
     def draw(self, text, now):
         if self.tex is None or (text != self.text and now - self.updated > 0.25):
-            self.tex = self.Texture.from_surface(self.renderer, self.font.render(text, True, (245, 245, 245)))
+            self.tex = self.Texture.from_surface(self.canvas, self.font.render(text, True, (245, 245, 245)))
             self.text, self.updated = text, now
         pg = self.pygame
         self.tex.draw(None, pg.Rect(12, 10, self.tex.width, self.tex.height))
-        sh = self.renderer.get_viewport().height
+        sh = self.canvas.get_viewport().height
         self.help.draw(None, pg.Rect(12, sh - 30, self.help.width, self.help.height))
 
 
@@ -247,31 +159,43 @@ def main():
     log.info("start: seed %d, model %s, args %s", seed, os.environ.get("BLOCK_GRID_MODEL", DEFAULT_MODEL),
              sys.argv[1:])
     rect = middle_monitor_rect()
-
-    # Direct3D 11 paces frames far more evenly than SDL2's default (Direct3D 9)
-    os.environ.setdefault("SDL_RENDER_DRIVER", "direct3d11")
     if sys.platform == "win32":
         ABOVE_NORMAL_PRIORITY_CLASS = 0x8000
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),
                                                 ABOVE_NORMAL_PRIORITY_CLASS)
 
     import pygame
-    from pygame._sdl2.video import Window, Renderer
-    pygame.init()
+    from render3d import Canvas, Renderer3D
     if rect:
         x, y, w, h = rect
-        window = Window("Block Grid", (max(640, w - 80), max(480, h - 120)),
-                        position=(x + 40, y + 40), resizable=True)
+        os.environ["SDL_VIDEO_WINDOW_POS"] = f"{x + 40},{y + 40}"
+        start_size = (max(640, w - 80), max(480, h - 120))
     else:
-        window = Window("Block Grid", (1280, 800), resizable=True)
-    window.maximize()
-    window.focus()
-    renderer = Renderer(window, vsync=True)
+        start_size = (1280, 800)
+    pygame.init()
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
+    pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
+    pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
+    pygame.display.set_mode(start_size, pygame.OPENGL | pygame.DOUBLEBUF | pygame.RESIZABLE, vsync=1)
+    pygame.display.set_caption("Block Grid")
+    if sys.platform == "win32":
+        hwnd = pygame.display.get_wm_info().get("window")
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+    pygame.event.pump()
+    size = pygame.display.get_window_size()
     pygame.key.stop_text_input()  # only on while the chat is open
 
     world = generate_world(seed)
-    view = WorldView(pygame, renderer, world)
-    hud = Hud(pygame, renderer)
+    t0 = time.perf_counter()
+    view = Renderer3D(world, size)
+    view.resize(size)
+    log.info("world meshes built in %.2f s", time.perf_counter() - t0)
+    canvas = Canvas(pygame, size)
+    labels = Labels(pygame, canvas)
+    hud = Hud(pygame, canvas)
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
     npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
     for c in (player, npc):
@@ -284,7 +208,7 @@ def main():
         body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
     check_in = float(os.environ.get("BLOCK_GRID_CHECKIN", "5"))
     brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS, check_in), check_in=check_in)
-    chat = ChatLog(pygame, renderer)
+    chat = ChatLog(pygame, canvas)
 
     def claude_status():
         program = body.description
@@ -305,7 +229,8 @@ def main():
             d = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
             if d <= HEAR_RADIUS:
                 brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
-    tile = 32
+
+    zoom = 32
     show_grid = True
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
@@ -313,18 +238,22 @@ def main():
     autojump = True  # the player hops up one-block steps by walking into them (J toggles)
 
     def block_action(tx, ty):
-        """What a click on block (tx, ty) would do: ("pick" | "place" | None, reason)."""
-        if not (0 <= tx < GRID_W and 0 <= ty < GRID_H):
+        """What a click on column (tx, ty) would do: ("pick" | "place" | None, reason)."""
+        if not world.inside(tx, ty):
             return None, ""
-        if ((tx + 0.5 - player.x) ** 2 + (ty + 0.5 - player.y) ** 2) ** 0.5 > REACH:
+        top_z = world.height[ty][tx]
+        dist = ((tx + 0.5 - player.x) ** 2 + (ty + 0.5 - player.y) ** 2
+                + (top_z - player.z - 1) ** 2) ** 0.5
+        if dist > REACH:
             return None, "too far"
         kind = world.top[ty][tx]
-        if kind == STONE and world.height[ty][tx] > 1:
+        if kind == STONE and top_z > 1:
             return "pick", "click: pick up"
-        if kind == WATER or not stones or world.height[ty][tx] >= MAX_HEIGHT:
+        if kind == WATER or not stones or top_z >= MAX_HEIGHT:
             return None, ""
         reach = 0.5 + CHAR_SIZE / 2
-        if any(abs(c.x - tx - 0.5) < reach and abs(c.y - ty - 0.5) < reach for c in (player, npc)):
+        if any(abs(c.x - tx - 0.5) < reach and abs(c.y - ty - 0.5) < reach and c.z < top_z + 1 + CHAR_HEIGHT
+               for c in (player, npc)):
             return None, "someone is standing there"
         return "place", f"click: place stone ({stones} left)"
 
@@ -339,9 +268,12 @@ def main():
             stones -= 1
         else:
             return
-        view.set_tile(tx, ty)
         log.info("%s stone at (%d, %d), column now %d high, carrying %d",
                  "picked up" if action == "pick" else "placed", tx, ty, world.height[ty][tx], stones)
+
+    def mouse_on(char, mx, my):
+        x0, y0, x1, y1 = view.screen_box(char)
+        return x0 - 4 <= mx <= x1 + 4 and y0 - 4 <= my <= y1 + 4
 
     # With vsync every frame is one refresh long. Measured frame times wobble by
     # a millisecond or so around that, and feeding the wobble into movement makes
@@ -352,10 +284,10 @@ def main():
 
     # --bench: sweep every zoom level while running diagonally and report how
     # long frames took (refresh to refresh) and how many missed a refresh.
-    bench_zooms = list(range(TILE_MIN, TILE_MAX + 1, 4))
+    bench_zooms = list(range(ZOOM_MIN, ZOOM_MAX + 1, 8))
     bench_frames, bench_times, bench_work, bench_log = 0, [], [], []
     if bench:
-        tile = bench_zooms[0]
+        zoom = bench_zooms[0]
 
     running = True
     while running:
@@ -366,13 +298,18 @@ def main():
             refresh = sorted(frame_times)[15]
         dt = refresh if abs(raw_dt - refresh) < refresh * 0.25 else min(raw_dt, 0.05)
 
-        sw, sh = renderer.get_viewport().size
-        cam_x = int(player.x * tile) - sw // 2
-        cam_y = int(player.y * tile) - sh // 2
+        view.ppb = zoom
+        view.set_camera(player.x, player.y, player.z + 1.0)
 
         for event in pygame.event.get():
             if event.type in (pygame.QUIT, pygame.WINDOWCLOSE):
                 running = False
+                continue
+            if event.type in (pygame.VIDEORESIZE, pygame.WINDOWSIZECHANGED):
+                size = pygame.display.get_window_size()
+                view.resize(size)
+                canvas.resize(size)
+                view.set_camera(player.x, player.y, player.z + 1.0)
                 continue
             if chat.is_open:
                 result = chat.handle_event(event)
@@ -393,12 +330,14 @@ def main():
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
                 mx, my = event.pos
                 mouse_moved_at = now
-                if event.button == 1 and npc.contains((mx + cam_x) / tile, (my + cam_y) / tile):
+                if event.button == 1 and mouse_on(npc, mx, my):
                     chat.open()
                 else:
-                    click_block((mx + cam_x) // tile, (my + cam_y) // tile)
+                    target = view.pick_column(mx, my)
+                    if target:
+                        click_block(*target)
             elif event.type == pygame.MOUSEWHEEL:
-                tile = max(TILE_MIN, min(TILE_MAX, tile + event.y * 4))
+                zoom = max(ZOOM_MIN, min(ZOOM_MAX, zoom + event.y * 4))
             elif event.type == pygame.MOUSEMOTION:
                 mouse_moved_at, mouse_inside = now, True
             elif event.type == pygame.WINDOWLEAVE:
@@ -415,6 +354,9 @@ def main():
                 dx, dy, run = (1 if (bench_frames // 60) % 2 == 0 else -1), 1, True
             if keys[pygame.K_SPACE]:
                 player.jump()
+            # keys follow the screen: the camera looks north-west, so screen-up is
+            # north-west in the world and screen-right is north-east
+            dx, dy = dx - dy, -dx - dy
             if dx or dy:
                 speed = RUN_SPEED if run else WALK_SPEED
                 norm = (dx * dx + dy * dy) ** 0.5
@@ -450,42 +392,46 @@ def main():
             elif action == "error":
                 chat.add(None, f"{NPC_NAME} could not think: {args[0]}", MUTED)
 
-        # camera centred on the player, in whole pixels so tiles stay crisp
-        cam_x = int(player.x * tile) - sw // 2
-        cam_y = int(player.y * tile) - sh // 2
+        # camera follows the player (including jumps and hills)
+        view.set_camera(player.x, player.y, player.z + 1.0)
         mx, my = pygame.mouse.get_pos()
-        hovering = npc.contains((mx + cam_x) / tile, (my + cam_y) / tile)
+        hovering = mouse_inside and mouse_on(npc, mx, my)
         if hovering != hand_cursor:
             pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
             hand_cursor = hovering
 
-        view.draw_world(cam_x, cam_y, tile, show_grid)
-        pcx, ptop = view.draw_character(player, cam_x, cam_y, tile, PLAYER_COLOR)
-        cx, top = view.draw_character(npc, cam_x, cam_y, tile, NPC_COLOR, highlight=hovering)
-        view.draw_label(f"{NPC_NAME}  ..." if brain.busy else
-                        "click to talk" if hovering else NPC_NAME, cx, top)
-        if body.description:
-            view.draw_status(body.description, cx, top + int(CHAR_SIZE * tile))
-        # block under the mouse: shown while the mouse is moving, fades 2.5 s after it stops
+        # UI: everything 2D goes on the canvas, which the renderer draws over the 3D
+        canvas.clear_canvas()
+        hover = None
         hover_alpha = 0.0 if not mouse_inside or hovering else \
             max(0.0, min(1.0, 1 - (now - mouse_moved_at - 2.5) / 0.5))
-        htx, hty = (mx + cam_x) // tile, (my + cam_y) // tile
-        if hover_alpha > 0 and 0 <= htx < GRID_W and 0 <= hty < GRID_H:
-            action, hint = block_action(htx, hty)
-            color = (120, 255, 140) if action else (150, 150, 150) if hint == "too far" else (255, 255, 255)
-            view.draw_hover(htx, hty, cam_x, cam_y, tile, hover_alpha, color)
-            view.draw_tooltip(f"{TILE_NAMES[world.top[hty][htx]]}  ({htx}, {hty})  height {world.height[hty][htx]}"
-                              + (f"   {hint}" if hint else ""),
-                              mx + 16, my + 18, hover_alpha)
-        chat.draw_bubble(id(player), pcx, ptop - 4)
-        chat.draw_bubble(id(npc), cx, top - 26)
+        if hover_alpha > 0:
+            target = view.pick_column(mx, my)
+            if target:
+                htx, hty = target
+                action, hint = block_action(htx, hty)
+                color = (120, 255, 140) if action else (150, 150, 150) if hint == "too far" else (255, 255, 255)
+                hover = (htx, hty, color, hover_alpha)
+                labels.draw_tooltip(f"{TILE_NAMES[world.top[hty][htx]]}  ({htx}, {hty})  height "
+                                    f"{world.height[hty][htx]}" + (f"   {hint}" if hint else ""),
+                                    mx + 16, my + 18, hover_alpha)
+        head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
+        feet = view.to_screen(npc.x, npc.y, npc.z)
+        label_top = labels.draw_label(f"{NPC_NAME}  ..." if brain.busy else
+                                      "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - 4)
+        if body.description:
+            labels.draw_status(body.description, int(feet[0]), int(feet[1]) + 6)
+        chat.draw_bubble(id(npc), int(head[0]), label_top - 2)
+        phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
+        chat.draw_bubble(id(player), int(phead[0]), int(phead[1]) - 8)
         fps = 1 / refresh if refresh else 0
-        hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}   tile {int(player.x)},{int(player.y)}"
-                 f"  z {player.z:4.1f}   zoom {tile}px   {fps:.0f} fps   stone x{stones}"
-                 f"   autojump {'on' if autojump else 'off'} (J)", now)
+        hud.draw(f"x {player.x:6.1f}  y {player.y:6.1f}  z {player.z:4.1f}   zoom {zoom}px   {fps:.0f} fps"
+                 f"   stone x{stones}   autojump {'on' if autojump else 'off'} (J)", now)
         chat.draw()
+
+        view.frame([(player, PLAYER_COLOR, False), (npc, NPC_COLOR, hovering)], show_grid, canvas, hover)
         work = time.perf_counter() - now
-        renderer.present()
+        pygame.display.flip()
 
         if bench:
             bench_frames += 1
@@ -494,22 +440,23 @@ def main():
                 bench_work.append(work * 1000)
             if bench_frames >= 300:
                 bench_times.sort()
-                bench_log.append((tile, max(bench_work), bench_times[len(bench_times) // 2],
-                                  bench_times[-1], sum(t > 1.5 * refresh * 1000 for t in bench_times)))
+                bench_log.append((zoom, max(bench_work), sorted(bench_work)[len(bench_work) // 2],
+                                  bench_times[len(bench_times) // 2], bench_times[-1],
+                                  sum(t > 1.5 * refresh * 1000 for t in bench_times)))
                 bench_frames, bench_times, bench_work = 0, [], []
                 player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
                 if len(bench_log) == len(bench_zooms):
                     running = False
                 else:
-                    tile = bench_zooms[len(bench_log)]
+                    zoom = bench_zooms[len(bench_log)]
 
-    window_size = window.size
+    window_size = pygame.display.get_window_size()
     pygame.quit()
     if bench:
         print(f"window {window_size[0]}x{window_size[1]}, refresh {1 / refresh:.1f} Hz")
-        for z, work, med, worst, missed in bench_log:
-            print(f"zoom {z:2d}px  cpu per frame max {work:4.2f} ms  frame median {med:5.2f} ms"
-                  f"  worst {worst:5.2f} ms  missed refreshes: {missed}")
+        for z, work, work_med, med, worst, missed in bench_log:
+            print(f"zoom {z:2d}px  cpu per frame median {work_med:4.2f} max {work:5.2f} ms  frame median "
+                  f"{med:5.2f} ms  worst {worst:5.2f} ms  missed refreshes: {missed}")
 
 
 if __name__ == "__main__":

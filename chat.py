@@ -72,8 +72,7 @@ def clipboard_text():
 
 class ChatLog:
     def __init__(self, pygame, renderer):
-        from pygame._sdl2.video import Texture
-        self.pg, self.r, self.Texture = pygame, renderer, Texture
+        self.pg, self.r, self.Texture = pygame, renderer, renderer.Texture
         self.font = pygame.font.SysFont("segoeui", 19)
         self.bubble_font = pygame.font.SysFont("segoeui", 16)
         self.lines = []  # [(time, texture)]
