@@ -9,7 +9,7 @@ import random
 
 from world import (AIR, CHEST, COAL_ORE, COBBLESTONE, CRAFTING_TABLE, DIRT, FURNACE, GRASS, GRAVEL, IRON_ORE, LEAVES,
                    LOG, PLANKS, RED_FLOWER, SAND, SNOW, STONE, TALL_GRASS, TILE_COLORS, TILE_NAMES, WATER,
-                   YELLOW_FLOWER, Character)
+                   YELLOW_FLOWER, GLASS, DOOR, STONE_BRICKS, Character)
 
 # items that are not blocks (ids from 100, so they never clash with block types)
 STICK, COAL, IRON_INGOT, BUCKET, WATER_BUCKET, WOODEN_PICKAXE, STONE_PICKAXE = range(100, 107)
@@ -22,7 +22,7 @@ BY_NAME = {name: kind for kind, name in NAMES.items()}
 COLORS = {**TILE_COLORS, **ITEM_COLORS}
 ONE_PER_SLOT = (BUCKET, WATER_BUCKET, WOODEN_PICKAXE, STONE_PICKAXE)   # tools do not stack
 PICKAXE_SPEED = {WOODEN_PICKAXE: 2.0, STONE_PICKAXE: 3.0}               # on stone-like blocks
-STONY = (STONE, COBBLESTONE, COAL_ORE, IRON_ORE, FURNACE)
+STONY = (STONE, COBBLESTONE, COAL_ORE, IRON_ORE, FURNACE, STONE_BRICKS)
 
 
 def name_of(kind):
@@ -40,6 +40,7 @@ BREAK_TIME = {   # seconds of holding; water cannot be broken
     GRASS: 0.5, DIRT: 0.6, SAND: 0.5, STONE: 1.5, LOG: 1.0, LEAVES: 0.3, COAL_ORE: 1.8, IRON_ORE: 2.0,
     GRAVEL: 0.6, PLANKS: 0.8, CRAFTING_TABLE: 0.8, CHEST: 0.8, FURNACE: 1.8, TALL_GRASS: 0.05,
     RED_FLOWER: 0.05, YELLOW_FLOWER: 0.05, SNOW: 0.3, COBBLESTONE: 1.5,
+    GLASS: 0.4, DOOR: 0.8, STONE_BRICKS: 1.5,
 }
 # what a broken block leaves behind (None: nothing); anything not listed drops itself
 DROPS_AS = {STONE: COBBLESTONE, GRASS: DIRT, LEAVES: None, TALL_GRASS: None, SNOW: None, COAL_ORE: COAL}

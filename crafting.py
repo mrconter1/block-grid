@@ -1,7 +1,7 @@
 """Recipes and crafting. Shared by the player (the inventory panel) and Claude (craft())."""
 
 from items import (BUCKET, COAL, IRON_INGOT, STICK, STONE_PICKAXE, WOODEN_PICKAXE, name_of)
-from world import CHEST, COBBLESTONE, CRAFTING_TABLE, FURNACE, IRON_ORE, LOG, PLANKS
+from world import CHEST, COBBLESTONE, CRAFTING_TABLE, DOOR, FURNACE, GLASS, IRON_ORE, LOG, PLANKS, SAND, STONE_BRICKS
 
 STATION_RANGE = 4.5   # blocks: how close a crafting table or furnace must be
 
@@ -16,6 +16,9 @@ RECIPES = [
     ("stone_pickaxe", STONE_PICKAXE, 1, {COBBLESTONE: 3, STICK: 2}, CRAFTING_TABLE),
     ("iron_ingot", IRON_INGOT, 1, {IRON_ORE: 1, COAL: 1}, FURNACE),
     ("bucket", BUCKET, 1, {IRON_INGOT: 3}, CRAFTING_TABLE),
+    ("door", DOOR, 2, {PLANKS: 4}, CRAFTING_TABLE),              # two blocks: one doorway
+    ("stone_bricks", STONE_BRICKS, 4, {COBBLESTONE: 4}, CRAFTING_TABLE),
+    ("glass", GLASS, 4, {SAND: 4, COAL: 1}, FURNACE),
 ]
 BY_NAME = {r[0]: r for r in RECIPES}
 from items import BY_NAME as BY_NAME_KIND  # noqa: E402  item name -> id

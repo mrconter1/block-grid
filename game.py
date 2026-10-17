@@ -260,7 +260,8 @@ def main():
         a.body = Body(a.char, world, a.name, lambda a=a: [(n, c) for n, c in people() if c is not a.char],
                       HEAR_RADIUS)
         companions = [(b.name, b.color) for b in agents if b is not a]
-        a.brain = Brain(persona.system_prompt(a.name, PLAYER_NAME, HEAR_RADIUS, check_in, a.color, companions),
+        a.brain = Brain(persona.system_prompt(a.name, PLAYER_NAME, HEAR_RADIUS, check_in, a.color, companions,
+                                              lead=agents[0].name),
                         check_in=check_in, name=a.name,
                         where=lambda c=a.char: f"you are at ({c.x:.1f}, {c.y:.1f}), feet at z {c.z:.1f}")
         a.brain.last_done -= check_in * agents.index(a) / len(agents)   # check-ins take turns
@@ -440,6 +441,13 @@ def main():
                 return True
             return False
 
+        def swap(i, j):
+            """Swap two inventory slots, the way a player drags an item into the item bar."""
+            if not (0 <= i < len(inv.slots) and 0 <= j < len(inv.slots)):
+                return False
+            inv.slots[i], inv.slots[j] = inv.slots[j], inv.slots[i]
+            return True
+
         return {
             "dig": dig, "place": place, "items": items,
             "inventory": lambda: [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]}
@@ -449,7 +457,7 @@ def main():
             "chest_items": chest_items,
             "chest_put": lambda cell, name, count: chest_move(cell, name, count, True),
             "chest_take": lambda cell, name, count: chest_move(cell, name, count, False),
-            "selected": lambda: inv.selected, "select": select,
+            "selected": lambda: inv.selected, "select": select, "swap": swap,
         }
 
     for a in agents:

@@ -19,7 +19,7 @@ import moderngl
 import numpy as np
 
 from items import COLORS, ITEM_SIZE
-from world import (AIR, BLOCK_TYPES, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, OPAQUE, PLANTS, SEA_LEVEL,
+from world import (AIR, BLOCK_TYPES, CHAR_HEIGHT, CHAR_SIZE, DOOR, GLASS, GRID_H, GRID_W, MAX_HEIGHT, OPAQUE, PLANTS, SEA_LEVEL,
                    TILE_COLORS, WATER)
 
 CHUNK = 32
@@ -239,6 +239,28 @@ vec4 surface(int m, vec3 base, vec2 uv, vec3 cell, vec3 n) {
         return vec4(c, 1.0);
     }
     if (m == 18) return vec4(base * (0.94 + 0.06 * h), 1.0);                       // snow
+    if (m == 20) {                                                                 // glass: a frame and streaks
+        if (px.x == 0.0 || px.x == 15.0 || px.y == 0.0 || px.y == 15.0) return vec4(base * 0.92, 1.0);
+        float d = px.x - px.y;
+        if ((d == 4.0 || d == 5.0) && px.x > 6.0 && px.x < 12.0) return vec4(1.0, 1.0, 1.0, 1.0);
+        if ((d == -3.0) && px.x > 2.0 && px.x < 6.0) return vec4(1.0, 1.0, 1.0, 1.0);
+        return vec4(0.0);
+    }
+    if (m == 21) {                                                                 // door: boards, frame, panes
+        vec3 wood = base * (0.86 + 0.2 * hash3(vec3(floor(uv.x * 4.0), cell.z, face)) + 0.06 * h);
+        if (!side) return vec4(wood * 0.9, 1.0);
+        if (px.x <= 1.0 || px.x >= 14.0 || px.y <= 1.0 || px.y >= 14.0) wood *= 0.72;
+        if (fract(uv.x * 4.0) < 0.07) wood *= 0.8;
+        if (abs(px.x - 11.5) < 1.0 && abs(px.y - 7.5) < 1.0) return vec4(0.25, 0.22, 0.2, 1.0);   // handle
+        return vec4(wood, 1.0);
+    }
+    if (m == 22) {                                                                 // stone bricks
+        float row = floor(uv.y * 4.0);
+        float col = floor(uv.x * 2.0 + (mod(row, 2.0) == 0.0 ? 0.0 : 0.5));
+        vec2 inb = vec2(fract(uv.x * 2.0 + (mod(row, 2.0) == 0.0 ? 0.0 : 0.5)), fract(uv.y * 4.0));
+        if (inb.x < 0.06 || inb.y < 0.12) return vec4(base * 0.55, 1.0);
+        return vec4(base * (0.88 + 0.12 * hash3(vec3(col, row, face) + cell) + 0.05 * h), 1.0);
+    }
     if (m == 15) {                                                                 // tall grass: blades
         float blade = hash3(vec3(px.x, cell.x, cell.y));
         float tall = 0.35 + 0.6 * blade;
@@ -276,7 +298,7 @@ void main() {
     if (v_pos.z < clip_z) discard;
     vec3 n = normalize(v_normal);
     vec3 base = v_color;
-    bool plant = v_material >= 15 && v_material <= 17;
+    bool plant = (v_material >= 15 && v_material <= 17) || v_material == 20 || v_material == 21;   // cut-outs
     if (v_material > 0 && water < 0.5 && (plant || distance(v_pos, eye) < detail_dist)) {
         vec3 cell = floor(v_pos - n * 0.5);
         vec4 sf = surface(v_material, v_color, v_uv, cell, n);
@@ -1014,6 +1036,35 @@ class Renderer3D:
             resources[4] = self.ctx.vertex_array(
                 self.world_prog, [(wvbo, VERTEX_FORMAT, *VERTEX_NAMES)], wibo)
             resources[5], resources[6] = wvbo, wibo
+        # cut-outs: plants, glass and doors, drawn without shadows where their pattern has holes
+        cut_corners, cut_normals, cut_kinds = [], [], []
+        # glass: the faces of glass cells next to anything that is not opaque and not glass
+        glass = V == GLASS
+        inner_glass = glass[1:-1, 1:-1, 1:-1]
+        for normal, corners in FACES:
+            nx, ny, nz = normal
+            sl = (slice(1 + ny, V.shape[0] - 1 + ny), slice(1 + nx, V.shape[1] - 1 + nx), slice(1 + nz, V.shape[2] - 1 + nz))
+            yy, xx, zz = np.nonzero(inner_glass & ~solid[sl] & ~glass[sl])
+            if not len(yy):
+                continue
+            wx, wy, wz = xx + cx, yy + cy, zz
+            cut_corners.append(np.stack([np.stack([(wx + c[0]).astype(np.float32), -(wy + c[1]).astype(np.float32),
+                                                   (wz + c[2]).astype(np.float32)], 1) for c in corners], 1))
+            cut_normals.append(np.broadcast_to(np.array((nx, -ny, nz), dtype=np.float32), (len(yy), 3)))
+            cut_kinds.append(np.full(len(yy), GLASS))
+        # doors: a thin panel across the doorway, lined up with the wall it stands in
+        for y, x, z in zip(*np.nonzero(V[1:-1, 1:-1, 1:-1] == DOOR)):
+            along_x = solid[y + 1, x, z + 1] or solid[y + 1, x + 2, z + 1]   # wall to its west or east
+            t = 0.09
+            x0, y0 = x + cx, y + cy
+            lo = (x0, y0 + 0.5 - t, z) if along_x else (x0 + 0.5 - t, y0, z)
+            hi = (x0 + 1, y0 + 0.5 + t, z + 1) if along_x else (x0 + 0.5 + t, y0 + 1, z + 1)
+            for normal, corners in FACES:
+                q = [(lo[0] + c[0] * (hi[0] - lo[0]), -(lo[1] + c[1] * (hi[1] - lo[1])), lo[2] + c[2] * (hi[2] - lo[2]))
+                     for c in corners]
+                cut_corners.append(np.array([q], dtype=np.float32))
+                cut_normals.append(np.array([(normal[0], -normal[1], normal[2])], dtype=np.float32))
+                cut_kinds.append(np.array([DOOR]))
         # plants: two crossed quads in the cell, see-through where the leaves are not
         yy, xx, zz = np.nonzero(np.isin(V[1:-1, 1:-1, 1:-1], PLANTS))
         if len(yy):
@@ -1024,12 +1075,15 @@ class Renderer3D:
                            np.stack([X + 0.9, Y - 0.9, Z + hgt], 1), np.stack([X + 0.1, Y - 0.1, Z + hgt], 1)], 1)
             q2 = np.stack([np.stack([X + 0.9, Y - 0.1, Z], 1), np.stack([X + 0.1, Y - 0.9, Z], 1),
                            np.stack([X + 0.1, Y - 0.9, Z + hgt], 1), np.stack([X + 0.9, Y - 0.1, Z + hgt], 1)], 1)
-            corners = np.concatenate([q1, q2])
-            kk = np.concatenate([kinds, kinds])
+            cut_corners += [q1, q2]
+            cut_normals += [np.broadcast_to(np.array([0, 0, 1], dtype=np.float32), (2 * len(yy), 3))]
+            cut_kinds += [kinds, kinds]
+        if cut_corners:
+            corners = np.concatenate(cut_corners).astype(np.float32)
+            kk = np.concatenate(cut_kinds).astype(np.int64)
             n = len(corners)
-            normals = np.broadcast_to(np.array([0, 0, 1], dtype=np.float32), (n, 3))
-            verts, idx = quads_to_buffers(corners, COLOR_TABLE[kk], normals, np.ones((n, 4), np.float32),
-                                          kk.astype(np.float32))
+            verts, idx = quads_to_buffers(corners, COLOR_TABLE[kk], np.concatenate(cut_normals).astype(np.float32),
+                                          np.ones((n, 4), np.float32), kk.astype(np.float32))
             pvbo, pibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
             resources += [self.ctx.vertex_array(self.world_prog, [(pvbo, VERTEX_FORMAT, *VERTEX_NAMES)], pibo),
                           pvbo, pibo]

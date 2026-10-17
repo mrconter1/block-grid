@@ -21,13 +21,14 @@ SINK_SPEED = 2.2
 LEAP_SPEED = JUMP_SPEED  # out of the water: from floating height this only reaches a bank level with the surface
 
 (AIR, GRASS, DIRT, SAND, WATER, STONE, LOG, LEAVES, COAL_ORE, IRON_ORE, GRAVEL, PLANKS, CRAFTING_TABLE,
- CHEST, FURNACE, TALL_GRASS, RED_FLOWER, YELLOW_FLOWER, SNOW, COBBLESTONE) = range(20)
+ CHEST, FURNACE, TALL_GRASS, RED_FLOWER, YELLOW_FLOWER, SNOW, COBBLESTONE, GLASS, DOOR, STONE_BRICKS) = range(23)
 BLOCK_TYPES = 32  # size of the per-type lookup tables
 TILE_NAMES = {
     GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone", LOG: "log",
     LEAVES: "leaves", COAL_ORE: "coal_ore", IRON_ORE: "iron_ore", GRAVEL: "gravel", PLANKS: "planks",
     CRAFTING_TABLE: "crafting_table", CHEST: "chest", FURNACE: "furnace", TALL_GRASS: "tall_grass",
     RED_FLOWER: "red_flower", YELLOW_FLOWER: "yellow_flower", SNOW: "snow", COBBLESTONE: "cobblestone",
+    GLASS: "glass", DOOR: "door", STONE_BRICKS: "stone_bricks",
 }
 BLOCK_BY_NAME = {name: kind for kind, name in TILE_NAMES.items()}
 TILE_COLORS = {
@@ -50,11 +51,15 @@ TILE_COLORS = {
     YELLOW_FLOWER: (236, 206, 58),
     SNOW: (240, 244, 250),
     COBBLESTONE: (110, 110, 114),
+    GLASS: (200, 225, 235),
+    DOOR: (150, 106, 60),
+    STONE_BRICKS: (128, 128, 132),
 }
 PLANTS = (TALL_GRASS, RED_FLOWER, YELLOW_FLOWER)   # no collision, drawn as crossed leaves
 BLOCKING = np.zeros(BLOCK_TYPES, dtype=bool)       # what characters cannot walk through
-BLOCKING[[k for k in TILE_NAMES if k not in PLANTS and k != WATER]] = True
+BLOCKING[[k for k in TILE_NAMES if k not in PLANTS and k not in (WATER, DOOR)]] = True   # doors open for anyone
 OPAQUE = BLOCKING.copy()                           # hides the faces of its neighbours
+OPAQUE[GLASS] = False
 GROUND = BLOCKING.copy()                           # counts for a column's height
 GROUND[WATER] = True
 

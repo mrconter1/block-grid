@@ -40,7 +40,7 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 
 Two Claudes live in the world: Claude (the blue robot) and Ember (the orange one). Each has its own mind, body and inventory; they hear each other and you within earshot, split work between them and share materials through chests. `AGENTS` in game.py lists them. For testing without the LLM, `--program FILE` runs a program as Claude and `--program2 FILE` as Ember.
 
-Claude's mind wakes when it hears someone, when its program finishes or fails, and for a check-in every 5 s. Each wake gets the events and a status (position, running program and its log, who it sees, a 41x41 height map). It answers with tools: `say`, `run_program`, `stop_program`.
+Claude's mind wakes when it hears someone, when its program finishes or fails, and for a check-in every 5 s. Each wake gets the events and a status (position, running program and its log, who it sees, a 41x41 height map). It answers with tools: `say`, `run_program`, `stop_program`, and `plan` (its steps for a longer task, shown as "step 2/5" under it). Tool calls are streamed and act as soon as each is written. Hidden reasoning runs at medium effort (`BLOCK_GRID_REASONING` overrides).
 
 Programs run on their own thread in lockstep with the game and only get axioms:
 
@@ -54,7 +54,8 @@ Programs run on their own thread in lockstep with the game and only get axioms:
 | `dig(x, y, z)` | break that block for one frame; progress 0-1, its name when it breaks |
 | `place(x, y, z)` | put a block of the selected slot there |
 | `items()` | blocks lying on the ground nearby |
-| `inventory()`, `selected()`, `select(i)` | its 36 slots and the selected item bar slot |
+| `inventory()`, `selected()`, `select(i)`, `swap(i, j)` | its 36 slots, the selected item bar slot, moving items between slots |
+| `face(x, y)` | turn towards a point |
 | `recipes()`, `craft(name)` | the recipes, and making one |
 | `use(x, y, z)` | use the selected item (bucket) on a cell |
 | `chest_items/chest_put/chest_take(x, y, z, ...)` | chests |
@@ -65,7 +66,7 @@ Herds of cows graze and amble on the grass: they stand a while, wander off, hop 
 
 ## Crafting
 
-planks x4 (1 log), sticks x4 (2 planks), crafting table (4 planks); at a crafting table: chest (8 planks), furnace (8 cobblestone), wooden pickaxe (3 planks + 2 sticks), stone pickaxe (3 cobblestone + 2 sticks), bucket (3 iron ingots); at a furnace: iron ingot (iron ore + coal). Pickaxes break stone and ores 2x/3x faster.
+planks x4 (1 log), sticks x4 (2 planks), crafting table (4 planks); at a crafting table: chest (8 planks), furnace (8 cobblestone), wooden pickaxe (3 planks + 2 sticks), stone pickaxe (3 cobblestone + 2 sticks), bucket (3 iron ingots), door x2 (4 planks), stone bricks x4 (4 cobblestone); at a furnace: iron ingot (iron ore + coal), glass x4 (4 sand + 1 coal). Doors are walked through; glass is see-through. Pickaxes break stone and ores 2x/3x faster.
 | `wait(s)`, `say(text)`, `now()`, `print(...)` | |
 
 There is no pathfinding, following or automatic jumping: Claude builds those itself.

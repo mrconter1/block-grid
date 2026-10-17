@@ -179,6 +179,11 @@ class Body:
                 body.want_jump = True
             return can
 
+        def face(x, y):
+            """Turn to look towards the point (x, y), as when talking to someone."""
+            if (x - char.x) or (y - char.y):
+                char.facing = math.atan2(y - char.y, x - char.x)
+
         def move(dx, dy, run=False):
             return body._sync(run_, ("move", float(dx), float(dy), bool(run)))
 
@@ -227,6 +232,9 @@ class Body:
         def select(slot):
             return body.hooks["select"](int(slot))
 
+        def swap(i, j):
+            return body._sync(run_, ("call", "swap", (int(i), int(j))))
+
         def now():
             return body.game_time
 
@@ -236,9 +244,9 @@ class Body:
         run_ = run
         ns = {
             "__name__": "__program__",
-            "me": me, "block": block, "others": others, "move": move, "wait": wait, "jump": jump,
+            "me": me, "block": block, "others": others, "move": move, "wait": wait, "jump": jump, "face": face,
             "dig": dig, "place": place, "items": items, "inventory": inventory,
-            "selected": selected, "select": select, "recipes": recipes, "craft": craft, "use": use,
+            "selected": selected, "select": select, "swap": swap, "recipes": recipes, "craft": craft, "use": use,
             "chest_items": chest_items, "chest_put": chest_put, "chest_take": chest_take,
             "say": say, "now": now, "print": log,
             "math": math, "random": random,

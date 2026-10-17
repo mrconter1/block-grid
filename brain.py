@@ -115,6 +115,9 @@ class Brain:
 
                 msg = llm.complete(self._with_cache_marks(live, mark), tools=self.tools, on_tool_call=run_now)
                 calls = msg.get("tool_calls") or []
+                cut_off = msg.pop("finish_reason", None) == "length"
+                if cut_off:   # the last call never finished: drop it, and say so below
+                    calls = [c for c in calls if c["id"] in results]
                 if msg.get("content"):
                     self.log.info("thought:\n%s", gamelog.indent(msg["content"]))
                 if not calls:
@@ -123,6 +126,16 @@ class Brain:
                 if calls:
                     entry["tool_calls"] = calls
                 self.history.append(entry)
+                if cut_off:
+                    self.log.warning("answer cut off at the token limit")
+                    for call in calls:
+                        self.history.append({"role": "tool", "tool_call_id": call["id"], "content": results[call["id"]]})
+                    self.history.append({"role": "user", "content":
+                                         "[note] Your answer was cut off at the length limit, so your last tool call "
+                                         "was lost. Answer again, shorter: say and plan first, then ONE short program "
+                                         "for the first step only (well under 100 lines)."})
+                    acted = acted or bool(calls)
+                    continue
                 if not calls:
                     break
                 acted = True

@@ -32,7 +32,7 @@ class LLMError(Exception):
     pass
 
 
-def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180, on_tool_call=None):
+def complete(messages, tools=None, model=None, max_tokens=8000, timeout=180, on_tool_call=None):
     """One chat completion. Returns the assistant message dict. With on_tool_call, the answer is
     streamed and on_tool_call(call) runs for each tool call the moment its arguments are complete,
     while the model is still writing the rest (so a say() before a long program is heard early)."""
@@ -46,9 +46,13 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180, on_
     }
     if tools:
         payload["tools"] = tools
+    # hidden reasoning helps with hard jobs (a house) but makes the agents slow to react: unbounded it
+    # ran past a minute and used up whole answers, and a token budget is not enforced for this model,
+    # so it is held back by effort. BLOCK_GRID_REASONING takes an effort ("low", "medium", "high") or
+    # a token budget ("4000").
+    reasoning = os.environ.get("BLOCK_GRID_REASONING", "medium")
+    payload["reasoning"] = {"max_tokens": int(reasoning)} if reasoning.isdigit() else {"effort": reasoning}
     payload["usage"] = {"include": True}  # OpenRouter adds tokens and cost to the response
-    if on_tool_call:
-        payload["stream"] = True
     if on_tool_call:
         payload["stream"] = True
     started = time.perf_counter()
@@ -80,17 +84,22 @@ def complete(messages, tools=None, model=None, max_tokens=4000, timeout=180, on_
         log.error("%s returned an error: %s", payload["model"], data["error"])
         raise LLMError(data["error"].get("message", str(data["error"])))
     usage = data.get("usage") or {}
-    log.info("%s %.1f s, %s prompt + %s completion tokens (%s cached), $%.4f",
+    choice = data["choices"][0]
+    log.info("%s %.1f s, %s prompt + %s completion tokens (%s reasoning, %s cached), $%.4f%s",
              data.get("model", payload["model"]), time.perf_counter() - started,
              usage.get("prompt_tokens"), usage.get("completion_tokens"),
-             (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0), usage.get("cost") or 0)
-    return data["choices"][0]["message"]
+             (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
+             (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0), usage.get("cost") or 0,
+             ", CUT OFF at the token limit" if choice.get("finish_reason") == "length" else "")
+    message = dict(choice["message"])
+    message["finish_reason"] = choice.get("finish_reason")
+    return message
 
 
 def _read_stream(resp, on_tool_call):
     """Assemble a streamed (server-sent events) answer into the shape of a normal response,
     calling on_tool_call for every tool call as soon as the next one starts or the stream ends."""
-    content, calls, done, usage, model, error = [], [], 0, None, None, None
+    content, calls, done, usage, model, error, finish = [], [], 0, None, None, None, None
 
     def finish_upto(n):
         nonlocal done
@@ -112,6 +121,7 @@ def _read_stream(resp, on_tool_call):
         model = event.get("model", model)
         usage = event.get("usage") or usage
         for choice in event.get("choices", []):
+            finish = choice.get("finish_reason") or finish
             delta = choice.get("delta") or {}
             if delta.get("content"):
                 content.append(delta["content"])
@@ -128,56 +138,9 @@ def _read_stream(resp, on_tool_call):
                 calls[i]["function"]["arguments"] += fn.get("arguments") or ""
     if error is not None:
         return {"error": error}
-    finish_upto(len(calls))
+    finish_upto(len(calls) if finish != "length" else len(calls) - 1)   # a cut-off last call is broken
     message = {"role": "assistant", "content": "".join(content)}
     if calls:
         message["tool_calls"] = calls
-    return {"model": model, "usage": usage, "choices": [{"message": message}]}
+    return {"model": model, "usage": usage, "choices": [{"message": message, "finish_reason": finish}]}
 
-
-def _read_stream(resp, on_tool_call):
-    """Assemble a streamed (server-sent events) answer into the shape of a normal response,
-    calling on_tool_call for every tool call as soon as the next one starts or the stream ends."""
-    content, calls, done, usage, model, error = [], [], 0, None, None, None
-
-    def finish_upto(n):
-        nonlocal done
-        while done < n:
-            on_tool_call(calls[done])
-            done += 1
-
-    for raw in resp:
-        line = raw.decode("utf-8", "replace").strip()
-        if not line.startswith("data:"):
-            continue   # keep-alive comments
-        chunk = line[5:].strip()
-        if chunk == "[DONE]":
-            break
-        event = json.loads(chunk)
-        if "error" in event:
-            error = event["error"]
-            break
-        model = event.get("model", model)
-        usage = event.get("usage") or usage
-        for choice in event.get("choices", []):
-            delta = choice.get("delta") or {}
-            if delta.get("content"):
-                content.append(delta["content"])
-            for tc in delta.get("tool_calls") or []:
-                i = tc.get("index", len(calls) - 1 if calls else 0)
-                if i >= len(calls):
-                    finish_upto(len(calls))   # a new call starts: the ones before it are complete
-                    calls.append({"id": tc.get("id") or f"call_{i}", "type": "function",
-                                  "function": {"name": "", "arguments": ""}})
-                fn = tc.get("function") or {}
-                if tc.get("id"):
-                    calls[i]["id"] = tc["id"]
-                calls[i]["function"]["name"] += fn.get("name") or ""
-                calls[i]["function"]["arguments"] += fn.get("arguments") or ""
-    if error is not None:
-        return {"error": error}
-    finish_upto(len(calls))
-    message = {"role": "assistant", "content": "".join(content)}
-    if calls:
-        message["tool_calls"] = calls
-    return {"model": model, "usage": usage, "choices": [{"message": message}]}
