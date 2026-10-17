@@ -36,7 +36,9 @@ Opens borderless fullscreen on the middle monitor (monitors ordered left to righ
 | F4 | skip an hour ahead (a whole day and night takes 20 minutes) |
 | Esc | quit |
 
-## Claude
+## Claude and Ember
+
+Two Claudes live in the world: Claude (the blue robot) and Ember (the orange one). Each has its own mind, body and inventory; they hear each other and you within earshot, split work between them and share materials through chests. `AGENTS` in game.py lists them. For testing without the LLM, `--program FILE` runs a program as Claude and `--program2 FILE` as Ember.
 
 Claude's mind wakes when it hears someone, when its program finishes or fails, and for a check-in every 5 s. Each wake gets the events and a status (position, running program and its log, who it sees, a 41x41 height map). It answers with tools: `say`, `run_program`, `stop_program`.
 

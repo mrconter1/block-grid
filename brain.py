@@ -46,8 +46,9 @@ MAX_HISTORY = 60     # messages kept, trimmed at event boundaries
 
 
 class Brain:
-    def __init__(self, system_prompt, tools=None, executors=None, check_in=5.0):
+    def __init__(self, system_prompt, tools=None, executors=None, check_in=5.0, name=None):
         self.system_prompt = system_prompt
+        self.log = gamelog.get(f"brain.{name}") if name else log
         self.tools = TOOLS + (tools or [])
         self.executors = executors or {}  # extra tool name -> fn(args) -> result string
         self.history = []
@@ -59,7 +60,7 @@ class Brain:
         self.retry_at, self.failures = 0.0, 0  # back-off after a failed model call
 
     def notify(self, text):
-        log.info("event queued: %s", text.splitlines()[0] if text else text)
+        self.log.info("event queued: %s", text.splitlines()[0] if text else text)
         self.pending.append(text)
 
     def update(self, status_fn):
@@ -85,7 +86,7 @@ class Brain:
         check-in where nothing happened and nothing was done leaves no trace."""
         mark = len(self.history)
         stored = events or "[check-in] Nothing new. Anything you want to do or change?"
-        log.info("%s (%d messages of history):\n%s", "wake" if events else "check-in", len(self.history),
+        self.log.info("%s (%d messages of history):\n%s", "wake" if events else "check-in", len(self.history),
                  gamelog.indent(stored + "\n\n" + status))
         acted = False
         try:
@@ -96,9 +97,9 @@ class Brain:
                 msg = llm.complete(self._with_cache_marks(live, mark), tools=self.tools)
                 calls = msg.get("tool_calls") or []
                 if msg.get("content"):
-                    log.info("thought:\n%s", gamelog.indent(msg["content"]))
+                    self.log.info("thought:\n%s", gamelog.indent(msg["content"]))
                 if not calls:
-                    log.info("no tool calls, back to sleep")
+                    self.log.info("no tool calls, back to sleep")
                 entry = {"role": "assistant", "content": msg.get("content") or ""}
                 if calls:
                     entry["tool_calls"] = calls
@@ -111,7 +112,7 @@ class Brain:
                     try:
                         result = self._execute(call["function"]["name"], call["function"].get("arguments") or "{}")
                     except Exception as e:  # one broken tool call must not cost the whole turn
-                        log.exception("tool %s raised", call["function"]["name"])
+                        self.log.exception("tool %s raised", call["function"]["name"])
                         result = f"error: {type(e).__name__}: {e}"
                     failed = failed or result.startswith("error")
                     self.history.append({"role": "tool", "tool_call_id": call["id"], "content": result})
@@ -127,7 +128,7 @@ class Brain:
             self.failures += 1
             delay = min(60.0, 3.0 * 2 ** (self.failures - 1))
             self.retry_at = time.perf_counter() + delay
-            log.exception("thinking failed (%d in a row), retrying in %.0f s", self.failures, delay)
+            self.log.exception("thinking failed (%d in a row), retrying in %.0f s", self.failures, delay)
             self.actions.put(("error", f"{e} (retrying in {delay:.0f} s)"))
         else:
             self.failures = 0
@@ -139,16 +140,16 @@ class Brain:
         try:
             args = json.loads(raw_args)
         except json.JSONDecodeError as e:
-            log.warning("tool %s: bad JSON arguments: %s", name, raw_args)
+            self.log.warning("tool %s: bad JSON arguments: %s", name, raw_args)
             return f"error: arguments are not valid JSON ({e})"
         code = args.pop("code", None) if isinstance(args, dict) else None
-        log.info("tool %s %s%s", name, json.dumps(args, ensure_ascii=False),
+        self.log.info("tool %s %s%s", name, json.dumps(args, ensure_ascii=False),
                  f"\n{gamelog.indent(code)}" if code else "")
         if code is not None:
             args["code"] = code
         result = self._dispatch(name, args)
         if result.startswith("error"):
-            log.warning("tool %s -> %s", name, result)
+            self.log.warning("tool %s -> %s", name, result)
         return result
 
     def _dispatch(self, name, args):

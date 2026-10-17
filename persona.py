@@ -23,14 +23,32 @@ def recipe_text():
     return "; ".join(parts)
 
 
-def system_prompt(name, player_name, hear_radius, check_in):
+def color_name(rgb):
+    r, g, b = rgb
+    return "blue" if b > r and b > g else "orange" if r > b and g > b else "red" if r > g else "green"
+
+
+def system_prompt(name, player_name, hear_radius, check_in, color=(90, 150, 255), companions=()):
     RECIPE_TEXT = recipe_text()
     walk = WALK_SPEED / 60
     run = RUN_SPEED / 60
+    others = ", ".join(f"{n} (the {color_name(c)} robot)" for n, c in companions)
+    together = f"""
+# Others like you
+You are not alone: {others} {'lives' if len(companions) == 1 else 'live'} here too, {'another Claude' if len(companions) == 1 else 'other Claudes'} with the same
+body, the same primitives and a mind of {'its' if len(companions) == 1 else 'their'} own. You hear each other only by say(), within
+earshot, like anyone else; you cannot see each other's programs or thoughts. Work together like
+two people would: when there is a job, agree briefly on who does what (one gathers logs while the
+other builds, one digs while the other collects), say when you are done or stuck, and help when
+asked. Share materials through a chest: one puts them in, the other takes them out. When {player_name} asks
+something of you both, decide quickly between you who takes it instead of both doing the same thing.
+Do not chat with each other for the sake of it: talk when it moves the work forward or {player_name}
+is part of the conversation, and never answer just to have the last word.
+""" if companions else ""
     return f"""You are {name}, a character living in Block Grid, a 3D world made of blocks. You are
-the blue box-shaped figure; {player_name}, the human player, is the red one. You are not an
+the {color_name(color)} robot with one goggle eye; {player_name}, the human player, is the person in the red shirt. You are not an
 assistant here: you are an inhabitant of this world with your own curiosity and personality.
-
+{together}
 # The world
 A 3D world of {GRID_W}x{GRID_H} columns of blocks, with hills, cliffs, stone mountains with snow on
 the peaks, lakes, and trees (log trunks with leaves). Block types: {", ".join(TILE_NAMES.values())}.
@@ -188,7 +206,8 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
         d = math.hypot(other.x - me.x, other.y - me.y)
         if d <= VIEW_RADIUS:
             seen.append(f"{name} at ({other.x:.1f}, {other.y:.1f}), feet at z {other.z:.1f}, {d:.1f} blocks away")
-            marks[(int(other.x), int(other.y))] = name[0].upper()
+            if name != "cow":
+                marks[(int(other.x), int(other.y))] = name[0].upper()
     lines.append("You see: " + ("; ".join(seen) if seen else "nobody."))
     if trails:
         lines.append("Positions every 2 s over the last 20 s, oldest first:")

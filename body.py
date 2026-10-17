@@ -63,6 +63,7 @@ class Run:
 class Body:
     def __init__(self, character, world, name, others_fn, hear_radius):
         self.char, self.world, self.name = character, world, name
+        self.logger = gamelog.get(f"body.{name}")
         self.others_fn = others_fn        # () -> [(name, character)] of everyone else
         self.hear_radius = hear_radius
         self.run = None
@@ -90,14 +91,14 @@ class Body:
         run.started = self.game_time
         run.thread = threading.Thread(target=self._main, args=(run, compiled), daemon=True)
         self.run = run
-        log.info("start '%s' at (%.1f, %.1f, %.1f)", description, self.char.x, self.char.y, self.char.z)
+        self.logger.info("start '%s' at (%.1f, %.1f, %.1f)", description, self.char.x, self.char.y, self.char.z)
         run.thread.start()
 
     def stop(self):
         run, self.run = self.run, None
         if not run or run.finished:
             return
-        log.info("stop '%s' after %.1f s at (%.1f, %.1f)", run.description, self.game_time - run.started,
+        self.logger.info("stop '%s' after %.1f s at (%.1f, %.1f)", run.description, self.game_time - run.started,
                  self.char.x, self.char.y)
         run.cancel = True
         run.go.set()  # wakes it if it is parked
@@ -252,7 +253,7 @@ class Body:
         try:
             exec(compiled, self.namespace(run))
             if not run.cancel:
-                log.info("done '%s' after %.1f s at (%.1f, %.1f)%s", run.description,
+                self.logger.info("done '%s' after %.1f s at (%.1f, %.1f)%s", run.description,
                          self.game_time - run.started, self.char.x, self.char.y,
                          f", log:\n{gamelog.indent(chr(10).join(run.log))}" if run.log else "")
                 self.events.put(("done", run, None))
@@ -264,7 +265,7 @@ class Body:
                 frames = [f for f in tb if f.filename.startswith("<")]
                 lines = [f'  {f.filename} line {f.lineno}, in {f.name}' for f in frames[-6:]]
                 detail = "\n".join(lines + [f"{type(e).__name__}: {e}"])
-                log.warning("failed '%s' after %.1f s:\n%s%s", run.description, self.game_time - run.started,
+                self.logger.warning("failed '%s' after %.1f s:\n%s%s", run.description, self.game_time - run.started,
                             gamelog.indent(detail),
                             f"\n    log:\n{gamelog.indent(chr(10).join(run.log))}" if run.log else "")
                 self.events.put(("failed", run, detail))

@@ -1,5 +1,5 @@
-"""Block Grid - an isometric block world with a player you can walk around, and
-Claude (via OpenRouter) living in it. Talk in the proximity chat: whoever is
+"""Block Grid - a 3D block world with a player you can walk around, and
+two Claudes (via OpenRouter) living in it. Talk in the proximity chat: whoever is
 within earshot hears you.
 
 Controls:
@@ -15,7 +15,7 @@ Controls:
     1-9 / click slot    select a slot in the item bar
     E                   inventory
     T / Enter           open the chat (Enter send, Esc cancel)
-    Click Claude        open the chat
+    Click a Claude      open the chat
     G                   toggle grid lines
     F3                  debug stats and controls
     F4                  skip an hour ahead
@@ -46,10 +46,10 @@ from world import (AIR, CHEST, CRAFTING_TABLE, PLANTS, CHAR_HEIGHT, CHAR_SIZE, G
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
 PLACE_INTERVAL = 1 / 3  # agents place at most 3 blocks a second
-NPC_NAME = "Claude"
 PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
-NPC_COLOR = (90, 150, 255)
+# the agents: name, colour, where they start relative to the middle of the world
+AGENTS = [("Claude", (90, 150, 255), 3.5, 0.5), ("Ember", (240, 150, 60), -2.5, 2.5)]
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = gamelog.get("game")
 chat_log = gamelog.get("chat")
@@ -98,31 +98,33 @@ class Labels:
     def __init__(self, pygame, canvas):
         self.pygame, self.canvas, self.Texture = pygame, canvas, canvas.Texture
         self.status_font = font(pygame, "segoeui", 13)
-        self.status_tex, self.status_key = None, None
         self.tooltips = {}
-        label_font = font(pygame, "segoeui", 15, bold=True)
+        self.label_font = font(pygame, "segoeui", 15, bold=True)
         self.labels = {}
-        for text in (NPC_NAME, f"{NPC_NAME}  ...", "click to talk"):
-            surf = label_font.render(text, True, (255, 255, 255))
-            box = pygame.Surface((surf.get_width() + S(12), surf.get_height() + S(2)), pygame.SRCALPHA)
-            box.fill((0, 0, 0, 150))
-            box.blit(surf, (S(6), S(1)))
-            self.labels[text] = self.Texture.from_surface(canvas, box)
+        self.statuses = {}
 
     def draw_label(self, text, cx, bottom):
-        tex = self.labels[text]
+        tex = self.labels.get(text)
+        if tex is None:
+            surf = self.label_font.render(text, True, (255, 255, 255))
+            box = self.pygame.Surface((surf.get_width() + S(12), surf.get_height() + S(2)), self.pygame.SRCALPHA)
+            box.fill((0, 0, 0, 150))
+            box.blit(surf, (S(6), S(1)))
+            tex = self.labels[text] = self.Texture.from_surface(self.canvas, box)
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, bottom - tex.height - S(4), tex.width, tex.height))
         return bottom - tex.height - S(4)
 
     def draw_status(self, text, cx, top):
         """Small caption with its top edge at `top`, saying what a character is doing."""
-        if self.status_key != text:
+        tex = self.statuses.get(text)
+        if tex is None:
             surf = self.status_font.render(text[:60], True, (255, 255, 255))
             box = self.pygame.Surface((surf.get_width() + S(10), surf.get_height()), self.pygame.SRCALPHA)
             box.fill((0, 0, 0, 130))
             box.blit(surf, (S(5), 0))
-            self.status_tex, self.status_key = self.Texture.from_surface(self.canvas, box), text
-        tex = self.status_tex
+            if len(self.statuses) > 50:
+                self.statuses.clear()
+            tex = self.statuses[text] = self.Texture.from_surface(self.canvas, box)
         tex.draw(None, self.pygame.Rect(cx - tex.width // 2, top + S(4), tex.width, tex.height))
 
     def draw_tooltip(self, text, x, y, alpha):
@@ -160,6 +162,21 @@ class Hud:
         self.tex.draw(None, pg.Rect(S(12), S(10), self.tex.width, self.tex.height))
         sh = self.canvas.get_viewport().height
         self.help.draw(None, pg.Rect(S(12), S(10) + self.tex.height + S(4), self.help.width, self.help.height))
+
+
+# --- the agents ---------------------------------------------------------------
+
+class Agent:
+    """One Claude: its character, the body that runs its programs, its mind, its inventory."""
+
+    def __init__(self, name, color, char):
+        self.name, self.color, self.char = name, color, char
+        self.inv = Inventory()
+        self.breaker = Breaker()
+        self.dug_at = -1.0      # game time of its last dig() call: progress survives short pauses
+        self.placed_at = -1.0   # game time of its last placed block: at most 3 per second
+        self.moved_at, self.last_pos = 0.0, (char.x, char.y, char.z)  # for "you have not moved for N s"
+        self.body = self.brain = None
 
 
 # --- main loop ----------------------------------------------------------------
@@ -221,50 +238,64 @@ def main():
     labels = Labels(pygame, canvas)
     hud = Hud(pygame, canvas)
     player = Character(GRID_W / 2 + 0.5, GRID_H / 2 + 0.5)
-    npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
-    for c in (player, npc):
+    agents = [Agent(name, color, Character(GRID_W / 2 + dx, GRID_H / 2 + dy)) for name, color, dx, dy in AGENTS]
+    for c in [player] + [a.char for a in agents]:
         c.z = float(c.floor(world, z=MAX_HEIGHT))  # stand on the ground, searching from the sky down
     cows = spawn_cows(world, (GRID_W / 2, GRID_H / 2))
     log.info("%d cows", len(cows))
-    body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
-    npc_moved_at, npc_last_pos = 0.0, (npc.x, npc.y, npc.z)  # for "you have not moved for N s"
-    # where Claude and the player have been: one position every 2 s for the last 20 s, so Claude can
-    # see for itself whether it is getting anywhere
-    trails = {NPC_NAME: deque(maxlen=10), PLAYER_NAME: deque(maxlen=10)}
+
+    def people():
+        """Everyone with a name: the player and the agents, as (name, character)."""
+        return [(PLAYER_NAME, player)] + [(a.name, a.char) for a in agents]
+
+    # where everyone has been: one position every 2 s for the last 20 s, so the agents can see for
+    # themselves whether they are getting anywhere
+    trails = {name: deque(maxlen=10) for name, _ in people()}
     trail_at = -1e9
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
     game_time = 0.0
     check_in = float(os.environ.get("BLOCK_GRID_CHECKIN", "5"))
-    brain = Brain(persona.system_prompt(NPC_NAME, PLAYER_NAME, HEAR_RADIUS, check_in), check_in=check_in)
+    for a in agents:
+        a.body = Body(a.char, world, a.name, lambda a=a: [(n, c) for n, c in people() if c is not a.char],
+                      HEAR_RADIUS)
+        companions = [(b.name, b.color) for b in agents if b is not a]
+        a.brain = Brain(persona.system_prompt(a.name, PLAYER_NAME, HEAR_RADIUS, check_in, a.color, companions),
+                        check_in=check_in, name=a.name)
+        a.brain.last_done -= check_in * agents.index(a) / len(agents)   # check-ins take turns
     chat = ChatLog(pygame, canvas)
 
-    def claude_status():
-        program = body.description
-        age = game_time - body.run.started if program else 0.0
-        program_log = list(body.run.log)[-8:] if program else []
-        return persona.status(world, npc, [(PLAYER_NAME, player)] + [("cow", c) for c in cows
-                              if (c.x - npc.x) ** 2 + (c.y - npc.y) ** 2 < 25 ** 2][:6], program, age, game_time, program_log,
-                              game_time - npc_moved_at, npc_inv, drops.items, trails, clock(view.time_of_day))
+    def agent_status(a):
+        program = a.body.description
+        age = game_time - a.body.run.started if program else 0.0
+        program_log = list(a.body.run.log)[-8:] if program else []
+        seen = [(n, c) for n, c in people() if c is not a.char]
+        seen += [("cow", c) for c in cows if (c.x - a.char.x) ** 2 + (c.y - a.char.y) ** 2 < 25 ** 2][:6]
+        own = {a.name: trails[a.name]}   # its own trail first
+        own.update((n, t) for n, t in trails.items() if n != a.name)
+        return persona.status(world, a.char, seen, program, age, game_time, program_log,
+                              game_time - a.moved_at, a.inv, drops.items, own, clock(view.time_of_day))
+
+    def apart(c1, c2):
+        return ((c1.x - c2.x) ** 2 + (c1.y - c2.y) ** 2) ** 0.5
 
     def speak(speaker, name, color, text):
-        """Say something out loud: a bubble over the speaker, a log line if the
-        player is within earshot, and Claude hears it if it is within earshot."""
+        """Say something out loud: a bubble over the speaker, a chat line if the player is within
+        earshot, and every agent within earshot hears it."""
         chat.bubble(id(speaker), text, name, color)
-        apart = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
-        chat_log.info("<%s> at (%.1f, %.1f), %.1f blocks apart%s: %s", name, speaker.x, speaker.y, apart,
-                      "" if apart <= HEAR_RADIUS else " (out of earshot)", text)
-        if speaker is player or ((speaker.x - player.x) ** 2 + (speaker.y - player.y) ** 2) ** 0.5 <= HEAR_RADIUS:
+        d_player = apart(speaker, player)
+        chat_log.info("<%s> at (%.1f, %.1f), %.1f blocks from %s%s: %s", name, speaker.x, speaker.y, d_player,
+                      PLAYER_NAME, "" if d_player <= HEAR_RADIUS else " (out of earshot)", text)
+        if speaker is player or d_player <= HEAR_RADIUS:
             chat.add(name, text, color)
-        if speaker is player:
-            d = ((npc.x - player.x) ** 2 + (npc.y - player.y) ** 2) ** 0.5
-            if d <= HEAR_RADIUS:
-                brain.notify(f"[heard] {name} ({d:.1f} blocks away): {text}")
+        for a in agents:
+            if a.char is not speaker and apart(a.char, speaker) <= HEAR_RADIUS:
+                a.brain.notify(f"[heard] {name} ({apart(a.char, speaker):.1f} blocks away): {text}")
 
     show_grid = False  # G turns block edges on
     show_debug = False  # F3: position, fps and the controls
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
-    player_inv, npc_inv = Inventory(), Inventory()
+    player_inv = Inventory()
     breaker = Breaker()            # the block the player is holding the left button on
     drops = Drops()                # blocks lying in the world
     chests = {}                    # (x, y, z) -> the chest's Inventory
@@ -293,130 +324,134 @@ def main():
                     for _ in range(slot[1]):
                         drops.spawn(slot[0], *cell)
     breaking = False               # left button held over the world
-    npc_breaker = Breaker()
-    npc_dug_at = -1.0  # game time of Claude's last dig() call: progress survives short pauses
-    npc_placed_at = -1.0  # game time of Claude's last placed block: at most 3 per second
 
     def eyes_reach(char, x, y, z):
         """Is the centre of cell (x, y, z) within reach of a character's eyes?"""
         return ((x + 0.5 - char.x) ** 2 + (y + 0.5 - char.y) ** 2
                 + (z + 0.5 - char.z - 1.4) ** 2) ** 0.5 <= REACH
 
-    def npc_dig(cell, dt):
-        nonlocal npc_dug_at
-        if game_time - npc_dug_at > 0.25:   # not digging for a moment: start over
-            npc_breaker.reset()
-        npc_dug_at = game_time
-        x, y, z = cell
-        if not eyes_reach(npc, x, y, z) or not breakable(world.block(x, y, z)):
-            npc_breaker.reset()
-            return 0.0
-        kind = npc_breaker.hold(world, cell, dt, tool=npc_inv.selected_kind)
-        if kind:
-            if kind == CHEST:
-                spill_chest(cell)
-            if drop_of(kind):
-                drops.spawn(drop_of(kind), x, y, z)
-            log.info("%s broke %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
-            return TILE_NAMES[kind]
-        return round(npc_breaker.fraction(world), 3)
+    def agent_hooks(a):
+        """What an agent's primitives do in the world, on the game thread."""
+        me, inv = a.char, a.inv
 
-    def npc_place(cell):
-        nonlocal npc_placed_at
-        if game_time - npc_placed_at < PLACE_INTERVAL:
-            return False
-        x, y, z = cell
-        kind = npc_inv.selected_kind
-        if not is_block(kind):
-            return False
-        attached = any(world.blocking(x + dx, y + dy, z + dz) for dx, dy, dz in
-                       ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)))
-        if kind is None or not eyes_reach(npc, x, y, z) or not cell_free(x, y, z) or not attached:
-            return False
-        world.set_block(x, y, z, npc_inv.take_selected())
-        npc_placed_at = game_time
-        log.info("%s placed %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
-        return True
+        def dig(cell, dt):
+            if game_time - a.dug_at > 0.25:   # not digging for a moment: start over
+                a.breaker.reset()
+            a.dug_at = game_time
+            x, y, z = cell
+            if not eyes_reach(me, x, y, z) or not breakable(world.block(x, y, z)):
+                a.breaker.reset()
+                return 0.0
+            kind = a.breaker.hold(world, cell, dt, tool=inv.selected_kind)
+            if kind:
+                if kind == CHEST:
+                    spill_chest(cell)
+                if drop_of(kind):
+                    drops.spawn(drop_of(kind), x, y, z)
+                log.info("%s broke %s at %s", a.name, TILE_NAMES[kind], cell)
+                return TILE_NAMES[kind]
+            return round(a.breaker.fraction(world), 3)
 
-    def npc_use(cell):
-        """Claude's use(): a bucket scoops water, a water bucket pours it into an empty cell."""
-        x, y, z = cell
-        selected = npc_inv.selected_kind
-        if not eyes_reach(npc, x, y, z):
-            return "out of reach"
-        if selected == BUCKET:
-            if world.block(x, y, z) != WATER:
-                return "no water there"
-            world.set_block(x, y, z, AIR)
-            npc_inv.slots[npc_inv.selected] = [WATER_BUCKET, 1]
-            return "filled the bucket"
-        if selected == WATER_BUCKET:
-            if not cell_free(x, y, z):
-                return "that cell is not free"
-            world.set_block(x, y, z, WATER)
-            npc_inv.slots[npc_inv.selected] = [BUCKET, 1]
-            return "poured the water"
-        return "the selected slot holds nothing to use"
-
-    def npc_craft(name):
-        recipe = crafting.BY_NAME.get(name)
-        if not recipe:
-            return f"no recipe called {name}"
-        return craft_for(npc_inv, npc, NPC_NAME)(recipe) or "made it"
-
-    def npc_chest(cell):
-        x, y, z = cell
-        if world.block(x, y, z) != CHEST:
-            return None, "no chest there"
-        if not eyes_reach(npc, x, y, z):
-            return None, "out of reach"
-        return chest_at(cell), ""
-
-    def npc_chest_items(cell):
-        chest, why = npc_chest(cell)
-        if chest is None:
-            return why
-        return [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]} for sl in chest.slots]
-
-    def npc_chest_move(cell, name, count, into_chest):
-        chest, why = npc_chest(cell)
-        if chest is None:
-            return why
-        kind = crafting.BY_NAME_KIND.get(name)
-        if kind is None:
-            return f"unknown item {name}"
-        src, dst = (npc_inv, chest) if into_chest else (chest, npc_inv)
-        moved = src.remove(kind, count)
-        left = dst.add(kind, moved)
-        if left:
-            src.add(kind, left)
-        return moved - left
-
-    def npc_items():
-        return [{"kind": name_of(d.kind), "x": round(d.x, 2), "y": round(d.y, 2), "z": round(d.z, 2)}
-                for d in list(drops.items)
-                if ((d.x - npc.x) ** 2 + (d.y - npc.y) ** 2) ** 0.5 <= VIEW_RADIUS]
-
-    def npc_select(slot):
-        if 0 <= slot < HOTBAR:
-            npc_inv.selected = slot
+        def place(cell):
+            if game_time - a.placed_at < PLACE_INTERVAL:
+                return False
+            x, y, z = cell
+            kind = inv.selected_kind
+            if not is_block(kind):
+                return False
+            attached = any(world.blocking(x + dx, y + dy, z + dz) for dx, dy, dz in
+                           ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)))
+            if kind is None or not eyes_reach(me, x, y, z) or not cell_free(x, y, z) or not attached:
+                return False
+            world.set_block(x, y, z, inv.take_selected())
+            a.placed_at = game_time
+            log.info("%s placed %s at %s", a.name, TILE_NAMES[kind], cell)
             return True
-        return False
 
-    body.hooks = {
-        "dig": npc_dig, "place": npc_place, "items": npc_items,
-        "inventory": lambda: [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]}
-                              for sl in npc_inv.slots],
-        "use": npc_use, "craft": npc_craft,
-        "recipes": lambda: [crafting.describe(r) for r in crafting.RECIPES],
-        "chest_items": npc_chest_items,
-        "chest_put": lambda cell, name, count: npc_chest_move(cell, name, count, True),
-        "chest_take": lambda cell, name, count: npc_chest_move(cell, name, count, False),
-        "selected": lambda: npc_inv.selected, "select": npc_select,
-    }
-    if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
-        path = sys.argv[sys.argv.index("--program") + 1]
-        body.start(open(path, encoding="utf-8").read(), os.path.basename(path))
+        def use(cell):
+            """use(): a bucket scoops water, a water bucket pours it into an empty cell."""
+            x, y, z = cell
+            selected = inv.selected_kind
+            if not eyes_reach(me, x, y, z):
+                return "out of reach"
+            if selected == BUCKET:
+                if world.block(x, y, z) != WATER:
+                    return "no water there"
+                world.set_block(x, y, z, AIR)
+                inv.slots[inv.selected] = [WATER_BUCKET, 1]
+                return "filled the bucket"
+            if selected == WATER_BUCKET:
+                if not cell_free(x, y, z):
+                    return "that cell is not free"
+                world.set_block(x, y, z, WATER)
+                inv.slots[inv.selected] = [BUCKET, 1]
+                return "poured the water"
+            return "the selected slot holds nothing to use"
+
+        def craft(name):
+            recipe = crafting.BY_NAME.get(name)
+            if not recipe:
+                return f"no recipe called {name}"
+            return craft_for(inv, me, a.name)(recipe) or "made it"
+
+        def chest(cell):
+            x, y, z = cell
+            if world.block(x, y, z) != CHEST:
+                return None, "no chest there"
+            if not eyes_reach(me, x, y, z):
+                return None, "out of reach"
+            return chest_at(cell), ""
+
+        def chest_items(cell):
+            box, why = chest(cell)
+            if box is None:
+                return why
+            return [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]} for sl in box.slots]
+
+        def chest_move(cell, name, count, into_chest):
+            box, why = chest(cell)
+            if box is None:
+                return why
+            kind = crafting.BY_NAME_KIND.get(name)
+            if kind is None:
+                return f"unknown item {name}"
+            src, dst = (inv, box) if into_chest else (box, inv)
+            moved = src.remove(kind, count)
+            left = dst.add(kind, moved)
+            if left:
+                src.add(kind, left)
+            return moved - left
+
+        def items():
+            return [{"kind": name_of(d.kind), "x": round(d.x, 2), "y": round(d.y, 2), "z": round(d.z, 2)}
+                    for d in list(drops.items)
+                    if ((d.x - me.x) ** 2 + (d.y - me.y) ** 2) ** 0.5 <= VIEW_RADIUS]
+
+        def select(slot):
+            if 0 <= slot < HOTBAR:
+                inv.selected = slot
+                return True
+            return False
+
+        return {
+            "dig": dig, "place": place, "items": items,
+            "inventory": lambda: [None if sl is None else {"kind": name_of(sl[0]), "count": sl[1]}
+                                  for sl in inv.slots],
+            "use": use, "craft": craft,
+            "recipes": lambda: [crafting.describe(r) for r in crafting.RECIPES],
+            "chest_items": chest_items,
+            "chest_put": lambda cell, name, count: chest_move(cell, name, count, True),
+            "chest_take": lambda cell, name, count: chest_move(cell, name, count, False),
+            "selected": lambda: inv.selected, "select": select,
+        }
+
+    for a in agents:
+        a.body.hooks = agent_hooks(a)
+    # testing without the LLM: --program FILE runs as the first agent, --program2 FILE as the second
+    for flag, a in zip(("--program", "--program2"), agents):
+        if flag in sys.argv:
+            program_path = sys.argv[sys.argv.index(flag) + 1]
+            a.body.start(open(program_path, encoding="utf-8").read(), os.path.basename(program_path))
     # right mouse button: a drag rotates the camera, a click (barely moving) places a block
     rotating, rotate_from = False, (0, 0)  # Ctrl held: the mouse turns the camera
 
@@ -431,7 +466,7 @@ def main():
             return False
         half = CHAR_SIZE / 2
         return not any(c.x + half > x and c.x - half < x + 1 and c.y + half > y and c.y - half < y + 1
-                       and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in (player, npc))
+                       and c.z + CHAR_HEIGHT > z and c.z < z + 1 for c in [player] + [a.char for a in agents])
 
     def block_actions(hit):
         """What the mouse would do to the pointed-at block face:
@@ -577,7 +612,7 @@ def main():
                 mouse_moved_at = now
                 if inv_ui.click(event.pos, now):
                     pass                      # the item bar or the inventory panel took it
-                elif mouse_on(npc, mx, my):
+                elif any(mouse_on(a.char, mx, my) for a in agents):
                     chat.open()
                 else:
                     breaking = True           # hold to break the block under the mouse
@@ -629,51 +664,56 @@ def main():
                     log.info("broke %s at %s", TILE_NAMES[kind], hit[0])
             else:
                 breaker.reset()
-        for inv, kind in drops.update(world, dt, [(player, player_inv, None), (npc, npc_inv, None)]):
-            log.info("%s picked up %s", PLAYER_NAME if inv is player_inv else NPC_NAME, name_of(kind))
-        # Claude: the body runs its program one frame, the brain turns news into actions
+        pickers = [(player, player_inv, None)] + [(a.char, a.inv, None) for a in agents]
+        for inv, kind in drops.update(world, dt, pickers):
+            log.info("%s picked up %s", next(n for (c, i, _), (n, _c) in zip(pickers, people()) if i is inv),
+                     name_of(kind))
+        # the agents: each body runs its program one frame, each brain turns news into actions
         game_time += dt
         view.time = game_time
         view.time_of_day = (view.day_start + game_time / DAY_LENGTH) % 1.0
-        body.tick(dt, game_time)
-        npc.physics(world, dt)
+        for a in agents:
+            a.body.tick(dt, game_time)
+            a.char.physics(world, dt)
+            if (a.char.x, a.char.y, a.char.z) != a.last_pos:
+                a.moved_at, a.last_pos = game_time, (a.char.x, a.char.y, a.char.z)
         for cow in cows:
             if abs(cow.x - player.x) < 120 and abs(cow.y - player.y) < 120:   # far herds rest
                 cow.update(world, dt)
-        if (npc.x, npc.y, npc.z) != npc_last_pos:
-            npc_moved_at, npc_last_pos = game_time, (npc.x, npc.y, npc.z)
         if game_time - trail_at >= 2.0:
             trail_at = game_time
-            for name, char in ((NPC_NAME, npc), (PLAYER_NAME, player)):
+            for name, char in people():
                 trails[name].append((char.x, char.y, char.z))
-        while not body.said.empty():
-            speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
-        while not body.events.empty():
-            kind, run, detail = body.events.get()
-            took = game_time - run.started
-            program_log = "\n".join(run.log)
-            if kind == "done":
-                brain.notify(f"[program finished] '{run.description}' ended after {took:.1f} s."
-                             + (f" Log:\n{program_log}" if program_log else " Log: empty."))
-            else:
-                brain.notify(f"[program failed] '{run.description}' after {took:.1f} s:\n{detail}"
-                             + (f"\nLog:\n{program_log}" if program_log else ""))
-        brain.update(claude_status)
-        while not brain.actions.empty():
-            action, *args = brain.actions.get()
-            if action == "say":
-                speak(npc, NPC_NAME, NPC_COLOR, args[0])
-            elif action == "run":
-                body.start(args[0], args[1])
-            elif action == "stop":
-                body.stop()
-            elif action == "error":
-                chat.add(None, f"{NPC_NAME} could not think: {args[0]}", MUTED)
+        for a in agents:
+            while not a.body.said.empty():
+                speak(a.char, a.name, a.color, a.body.said.get())
+            while not a.body.events.empty():
+                kind, run, detail = a.body.events.get()
+                took = game_time - run.started
+                program_log = "\n".join(run.log)
+                if kind == "done":
+                    a.brain.notify(f"[program finished] '{run.description}' ended after {took:.1f} s."
+                                   + (f" Log:\n{program_log}" if program_log else " Log: empty."))
+                else:
+                    a.brain.notify(f"[program failed] '{run.description}' after {took:.1f} s:\n{detail}"
+                                   + (f"\nLog:\n{program_log}" if program_log else ""))
+            a.brain.update(lambda a=a: agent_status(a))
+            while not a.brain.actions.empty():
+                action, *args = a.brain.actions.get()
+                if action == "say":
+                    speak(a.char, a.name, a.color, args[0])
+                elif action == "run":
+                    a.body.start(args[0], args[1])
+                elif action == "stop":
+                    a.body.stop()
+                elif action == "error":
+                    chat.add(None, f"{a.name} could not think: {args[0]}", MUTED)
 
         # camera follows the player (including jumps and hills)
         view.set_camera(player.x, player.y, player.z + 1.0)
         mx, my = pygame.mouse.get_pos()
-        hovering = mouse_inside and mouse_on(npc, mx, my)
+        hovered = next((a for a in agents if mouse_inside and mouse_on(a.char, mx, my)), None)
+        hovering = hovered is not None
         if hovering != hand_cursor:
             pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hovering else pygame.SYSTEM_CURSOR_ARROW)
             hand_cursor = hovering
@@ -694,14 +734,16 @@ def main():
                 labels.draw_tooltip(f"{TILE_NAMES[int(world.voxels[hy, hx, hz])]}  ({hx}, {hy}, {hz})"
                                     + (f"   {hint}" if hint else ""), mx + S(16), my + S(18), hover_alpha)
         bubble_spots = []
-        head = view.to_screen(npc.x, npc.y, npc.z + CHAR_HEIGHT)
-        feet = view.to_screen(npc.x, npc.y, npc.z)
-        if head and feet:  # nothing for a character behind the camera
-            label_top = labels.draw_label(f"{NPC_NAME}  ..." if brain.busy else
-                                          "click to talk" if hovering else NPC_NAME, int(head[0]), int(head[1]) - S(4))
-            if body.description:
-                labels.draw_status(body.description, int(feet[0]), int(feet[1]) + S(6))
-            bubble_spots.append((id(npc), int(head[0]), label_top - S(2)))
+        for a in agents:
+            head = view.to_screen(a.char.x, a.char.y, a.char.z + CHAR_HEIGHT)
+            feet = view.to_screen(a.char.x, a.char.y, a.char.z)
+            if head and feet:  # nothing for a character behind the camera
+                label_top = labels.draw_label(f"{a.name}  ..." if a.brain.busy else
+                                              "click to talk" if a is hovered else a.name,
+                                              int(head[0]), int(head[1]) - S(4))
+                if a.body.description:
+                    labels.draw_status(a.body.description, int(feet[0]), int(feet[1]) + S(6))
+                bubble_spots.append((id(a.char), int(head[0]), label_top - S(2)))
         phead = view.to_screen(player.x, player.y, player.z + CHAR_HEIGHT)
         if phead:
             bubble_spots.append((id(player), int(phead[0]), int(phead[1]) - S(8)))
@@ -716,7 +758,8 @@ def main():
         mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
         near_cows = [(c, COW_COLOR, False, "cow") for c in cows
                      if (c.x - player.x) ** 2 + (c.y - player.y) ** 2 < 80 ** 2]
-        view.frame([(player, PLAYER_COLOR, False, "human"), (npc, NPC_COLOR, hovering, "robot")] + near_cows,
+        view.frame([(player, PLAYER_COLOR, False, "human")]
+                   + [(a.char, a.color, a is hovered, "robot") for a in agents] + near_cows,
                    show_grid, canvas, hover,
                    drops=drops.items, mining=mining)
         work = time.perf_counter() - now
