@@ -49,7 +49,11 @@ PLACE_INTERVAL = 1 / 3  # agents place at most 3 blocks a second
 PLAYER_NAME = "Rasmus"
 PLAYER_COLOR = (235, 70, 60)
 # the agents: name, colour, where they start relative to the middle of the world
-AGENTS = [("Claude", (90, 150, 255), 3.5, 0.5), ("Ember", (240, 150, 60), -2.5, 2.5)]
+AGENTS = [("Claude", (90, 150, 255), 3.5, 0.5), ("Ember", (240, 150, 60), -2.5, 2.5),
+          ("Fern", (90, 200, 110), 0.5, 4.5), ("Iris", (170, 110, 230), -3.5, -2.5),
+          ("Sol", (240, 210, 70), 2.5, -3.5)]
+if os.environ.get("BLOCK_GRID_AGENTS"):   # how many of them live in the world (default all)
+    AGENTS = AGENTS[:max(1, int(os.environ["BLOCK_GRID_AGENTS"]))]
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = gamelog.get("game")
 chat_log = gamelog.get("chat")
@@ -737,6 +741,8 @@ def main():
                 else:
                     a.brain.notify(f"[program failed] '{run.description}' after {took:.1f} s:\n{detail}"
                                    + (f"\nLog:\n{program_log}" if program_log else ""))
+            # check-ins are frequent while it is busy, rare while it stands idle (they cost a model call)
+            a.brain.check_in = check_in if (a.body.description or a.brain.plan) else check_in * 4
             a.brain.update(lambda a=a: agent_status(a))
             while not a.brain.actions.empty():
                 action, *args = a.brain.actions.get()

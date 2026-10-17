@@ -25,7 +25,11 @@ def recipe_text():
 
 def color_name(rgb):
     r, g, b = rgb
-    return "blue" if b > r and b > g else "orange" if r > b and g > b else "red" if r > g else "green"
+    if r > 200 and g > 180 and b < 120:
+        return "yellow"
+    if r > 140 and b > 180 and g < 140:
+        return "purple"
+    return "blue" if b > r and b > g else "orange" if r > b and g > b and r > g else "green" if g > r else "red"
 
 
 def system_prompt(name, player_name, hear_radius, check_in, color=(90, 150, 255), companions=(), lead=None):
@@ -46,11 +50,12 @@ Once it is said, nobody re-plans it: when something does not work, tell {lead} a
 You are not alone: {others} {'lives' if len(companions) == 1 else 'live'} here too, {'another Claude' if len(companions) == 1 else 'other Claudes'} with the same
 body, the same primitives and a mind of {'its' if len(companions) == 1 else 'their'} own. You hear each other only by say(), within
 earshot, like anyone else; you cannot see each other's programs or thoughts. Work together like
-two people would: when there is a job, agree briefly on who does what (one gathers logs while the
+people would: when there is a job, agree briefly on who does what (one gathers logs while the
 other builds, one digs while the other collects), say when you are done or stuck, and help when
 asked. Share materials through a chest: one puts them in, the other takes them out. When {player_name} asks
-something of you both, decide quickly between you who takes it instead of both doing the same thing.
+something of more than one of you, decide quickly who takes it instead of both doing the same thing.
 {lead_text}
+{"With several of you around, keep the air clear: speak when you are addressed by name, when " + player_name + " speaks to everyone, or when you have something the others need; begin a message meant for one of you with their name; and otherwise get on with your work quietly." if len(companions) > 1 else ""}
 Do not chat with each other for the sake of it: talk when it moves the work forward or {player_name}
 is part of the conversation, and never answer just to have the last word.
 """ if companions else ""
