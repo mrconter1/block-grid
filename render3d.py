@@ -22,7 +22,7 @@ from items import ITEM_SIZE
 from world import AIR, BLOCKING, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, SEA_LEVEL, TILE_COLORS, WATER
 
 CHUNK = 32
-PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
+PITCH_MIN, PITCH_MAX = math.radians(2), math.radians(89)
 FOV = math.radians(50)
 DISTANCE_MIN, DISTANCE_MAX = 6.0, 120.0   # camera distance from the player, in blocks
 # 0..3 open sides at a corner; the shader turns colours into linear light (gamma 2.2),
@@ -508,7 +508,7 @@ class Renderer3D:
         target = np.array([x, -y, z], dtype=np.float64)
         cp = math.cos(self.pitch)
         d = np.array([math.cos(self.yaw) * cp, -math.sin(self.yaw) * cp, math.sin(self.pitch)])
-        eye = target + d * self.distance
+        eye = target + d * self.camera_clear(x, y, z, d)
         view = look_at(eye, target, np.array([0.0, 0.0, 1.0]))
         sw, sh = self.size
         proj = perspective(FOV, sw / max(1, sh), 0.3, 900.0)
@@ -532,6 +532,18 @@ class Renderer3D:
         eye = snapped + SUN * 200.0
         view = look_at(eye, snapped, up)
         self.light_mvp = ortho(half, half, 50.0, 400.0) @ view
+
+    def camera_clear(self, x, y, z, d):
+        """How far back the camera can go towards its distance before it would end up inside a
+        block (stepping out from the player along the view direction)."""
+        w = self.world
+        dist, step = 0.0, 0.25
+        while dist + step <= self.distance:
+            px, py, pz = x + d[0] * (dist + step), y - d[1] * (dist + step), z + d[2] * (dist + step)
+            if pz < MAX_HEIGHT and w.blocking(math.floor(px), math.floor(py), math.floor(pz)) and pz >= 0:
+                return max(1.5, dist - 0.3)
+            dist += step
+        return self.distance
 
     def to_screen(self, x, y, z):
         """World point -> window pixel (x, y), or None when it is behind the camera."""
