@@ -32,7 +32,8 @@ from body import Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
 from inventory_ui import InventoryUI
-from items import BREAK_TIME, Breaker, Drops, Inventory, breakable
+from body import VIEW_RADIUS
+from items import BREAK_TIME, HOTBAR, Breaker, Drops, Inventory, breakable
 from llm import DEFAULT_MODEL, load_env
 from world import (AIR, CHAR_HEIGHT, CHAR_SIZE, GRID_H, GRID_W, MAX_HEIGHT, RUN_SPEED, STONE, TILE_NAMES,
                    WALK_SPEED, WATER, Character, generate_world)
@@ -223,7 +224,7 @@ def main():
         age = game_time - body.run.started if program else 0.0
         program_log = list(body.run.log)[-8:] if program else []
         return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log,
-                              game_time - npc_moved_at)
+                              game_time - npc_moved_at, npc_inv, drops.items)
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
@@ -248,6 +249,58 @@ def main():
     drops = Drops()                # blocks lying in the world
     inv_ui = InventoryUI(pygame, canvas, player_inv)
     breaking = False               # left button held over the world
+    npc_breaker = Breaker()
+    npc_dug_at = -1.0  # game time of Claude's last dig() call: progress survives short pauses
+
+    def eyes_reach(char, x, y, z):
+        """Is the centre of cell (x, y, z) within reach of a character's eyes?"""
+        return ((x + 0.5 - char.x) ** 2 + (y + 0.5 - char.y) ** 2
+                + (z + 0.5 - char.z - 1.4) ** 2) ** 0.5 <= REACH
+
+    def npc_dig(cell, dt):
+        nonlocal npc_dug_at
+        if game_time - npc_dug_at > 0.25:   # not digging for a moment: start over
+            npc_breaker.reset()
+        npc_dug_at = game_time
+        x, y, z = cell
+        if not eyes_reach(npc, x, y, z) or not breakable(world.block(x, y, z)):
+            npc_breaker.reset()
+            return 0.0
+        kind = npc_breaker.hold(world, cell, dt)
+        if kind:
+            drops.spawn(kind, x, y, z)
+            log.info("%s broke %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
+            return TILE_NAMES[kind]
+        return round(npc_breaker.fraction(world), 3)
+
+    def npc_place(cell):
+        x, y, z = cell
+        kind = npc_inv.selected_kind
+        attached = any(world.blocking(x + dx, y + dy, z + dz) for dx, dy, dz in
+                       ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)))
+        if kind is None or not eyes_reach(npc, x, y, z) or not cell_free(x, y, z) or not attached:
+            return False
+        world.set_block(x, y, z, npc_inv.take_selected())
+        log.info("%s placed %s at %s", NPC_NAME, TILE_NAMES[kind], cell)
+        return True
+
+    def npc_items():
+        return [{"kind": TILE_NAMES[d.kind], "x": round(d.x, 2), "y": round(d.y, 2), "z": round(d.z, 2)}
+                for d in list(drops.items)
+                if ((d.x - npc.x) ** 2 + (d.y - npc.y) ** 2) ** 0.5 <= VIEW_RADIUS]
+
+    def npc_select(slot):
+        if 0 <= slot < HOTBAR:
+            npc_inv.selected = slot
+            return True
+        return False
+
+    body.hooks = {
+        "dig": npc_dig, "place": npc_place, "items": npc_items,
+        "inventory": lambda: [None if sl is None else {"kind": TILE_NAMES[sl[0]], "count": sl[1]}
+                              for sl in npc_inv.slots],
+        "selected": lambda: npc_inv.selected, "select": npc_select,
+    }
     # right mouse button: a drag rotates the camera, a click (barely moving) places a block
     rotating, rotate_from, rotate_drag = False, (0, 0), 0
 

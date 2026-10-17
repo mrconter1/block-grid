@@ -44,7 +44,11 @@ Programs run on their own thread in lockstep with the game and only get axioms:
 | `block(x, y, z)` | block type or `None` for air |
 | `others()` | everyone within 60 blocks, with `x, y, z` |
 | `move(dx, dy, run=False)` | one frame of horizontal movement; returns how far it got in that direction |
-| `jump()` | jump if on the ground (clears one block, never two) |
+| `jump()` | jump if on the ground (clears one block, never two), swim up in water |
+| `dig(x, y, z)` | break that block for one frame; progress 0-1, its name when it breaks |
+| `place(x, y, z)` | put a block of the selected slot there |
+| `items()` | blocks lying on the ground nearby |
+| `inventory()`, `selected()`, `select(i)` | its 36 slots and the selected item bar slot |
 | `wait(s)`, `say(text)`, `now()`, `print(...)` | |
 
 There is no pathfinding, following or automatic jumping: Claude builds those itself.

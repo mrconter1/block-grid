@@ -9,6 +9,11 @@ with the game. It only gets axioms, nothing higher level:
     move(dx, dy, run=False) -> moves ONE frame horizontally in that direction; returns how far
                             I got in that direction (0.1 walking / 0.2 running when free, ~0 blocked)
     jump()               -> starts a jump if I stand on the ground (does not take a frame)
+    dig(x, y, z)         -> breaks at that block for ONE frame; progress 0..1, its name when it breaks
+    place(x, y, z)       -> puts the selected block in that cell (one frame); True if it worked
+    items()              -> [{"kind", "x", "y", "z"}] blocks lying on the ground within VIEW_RADIUS
+    inventory()          -> 36 slots, None or {"kind", "count"}; 0-8 are the item bar
+    selected() / select(i) -> the selected item bar slot
     wait(seconds=0)      -> stand still for that long (0 = one frame)
     say(text)            -> speak in the proximity chat
     now()                -> game time in seconds
@@ -65,6 +70,9 @@ class Body:
         self.said = queue.Queue()         # text the program said, drained by the game
         self.events = queue.Queue()       # ("done"|"failed", run, detail) for the brain
         self.want_jump = False            # set by the program's jump(), applied by the game thread
+        # the game's side of dig/place/items/inventory: set by the game, called on its thread
+        # for anything that changes the world
+        self.hooks = {}
 
     # --- control (game thread) -------------------------------------------------
 
@@ -124,6 +132,10 @@ class Body:
             if game_time < args[0]:
                 return  # keep it parked
             run.result = None
+        elif kind == "dig":
+            run.result = self.hooks["dig"](args[0], dt)
+        elif kind == "place":
+            run.result = self.hooks["place"](args[0])
         run.parked.clear()
         run.go.set()
 
@@ -158,10 +170,10 @@ class Body:
             return out
 
         def jump():
-            on_ground = char.on_ground
-            if on_ground:
+            can = char.on_ground or char.in_water   # in water it swims up / leaps out
+            if can:
                 body.want_jump = True
-            return on_ground
+            return can
 
         def move(dx, dy, run=False):
             return body._sync(run_, ("move", float(dx), float(dy), bool(run)))
@@ -171,6 +183,27 @@ class Body:
 
         def say(text):
             body.said.put(str(text))
+
+        def cell(x, y, z):
+            return (math.floor(x), math.floor(y), math.floor(z))
+
+        def dig(x, y, z):
+            return body._sync(run_, ("dig", cell(x, y, z)))
+
+        def place(x, y, z):
+            return body._sync(run_, ("place", cell(x, y, z)))
+
+        def items():
+            return body.hooks["items"]()
+
+        def inventory():
+            return body.hooks["inventory"]()
+
+        def selected():
+            return body.hooks["selected"]()
+
+        def select(slot):
+            return body.hooks["select"](int(slot))
 
         def now():
             return body.game_time
@@ -182,6 +215,8 @@ class Body:
         ns = {
             "__name__": "__program__",
             "me": me, "block": block, "others": others, "move": move, "wait": wait, "jump": jump,
+            "dig": dig, "place": place, "items": items, "inventory": inventory,
+            "selected": selected, "select": select,
             "say": say, "now": now, "print": log,
             "math": math, "random": random,
             "WALK_SPEED": WALK_SPEED, "RUN_SPEED": RUN_SPEED, "WORLD_W": GRID_W, "WORLD_H": GRID_H,

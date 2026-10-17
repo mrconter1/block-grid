@@ -3,8 +3,12 @@
 import math
 
 from body import VIEW_RADIUS
-from world import (CHAR_HEIGHT, CHAR_SIZE, GRAVITY, GRID_H, GRID_W, JUMP_SPEED, RUN_SPEED, SEA_LEVEL, WALK_SPEED,
-                   WATER)
+from items import BREAK_TIME, PICKUP_RADIUS
+from world import DIRT, GRASS, STONE
+
+REACH = 5.0
+from world import (CHAR_HEIGHT, CHAR_SIZE, GRAVITY, GRID_H, GRID_W, JUMP_SPEED, RUN_SPEED, SEA_LEVEL, TILE_NAMES,
+                   WALK_SPEED, WATER)
 
 MAP_RADIUS = 20
 
@@ -25,9 +29,12 @@ standing on top of it has their feet at that height. Sea level is
 {SEA_LEVEL}: lakes and the sea fill every open cell below it with water, over a sandy bottom that
 gets deeper away from the shore. You can swim: in water you move at about half speed and slowly
 sink to the bottom; jump() swims up, and once your upper body is out of the water at the surface,
-jump() leaps out, high enough to get onto a bank one block above the water. {player_name} can pick up the top
-stone block of a column and stack stone on top of other columns, so the world can change; you
-cannot. You are {CHAR_SIZE} blocks wide and {CHAR_HEIGHT} tall.
+jump() leaps out, high enough to get onto a bank one block above the water. Anyone can break any block except
+water (it takes time: grass and sand {BREAK_TIME[GRASS]} s, dirt {BREAK_TIME[DIRT]} s, stone {BREAK_TIME[STONE]} s)
+and place blocks from their inventory, so the world changes. A broken block drops as an item that
+falls to the ground; whoever walks within {PICKUP_RADIUS} blocks of it picks it up automatically
+(you too), if their inventory has room. Inventories have 36 slots of up to 64 blocks; slots 0-8
+are the item bar, and the selected one is what gets placed. You are {CHAR_SIZE} blocks wide and {CHAR_HEIGHT} tall.
 
 Walking is horizontal: you can walk onto a column as high as your feet or lower (you fall down
 any height and land safely), but a column higher than your feet stops you. A jump lifts your feet
@@ -69,8 +76,18 @@ move(dx, dy, run=False)   move ONE frame (1/60 s) horizontally in direction (dx,
                           got in that direction: the full step when the way is free, about 0 when something
                           is in the way (sliding sideways along a wall barely counts). You collide with
                           blocks (not water) and slide along them.
-jump() -> bool            start a jump if you stand on the ground (True) or not (False). It takes no
+jump() -> bool            jump if you stand on the ground, swim up in water (True), else False. It takes no
                           frame by itself: call it, then keep calling move() towards the step.
+dig(x, y, z)              break at the block in that cell for ONE frame; keep calling it until it
+                          breaks. Progress is kept while you keep digging the same block (other calls in
+                          between are fine); it starts over on another block or after 0.25 s without digging. Returns the progress 0..1, or the block's name on the frame it breaks
+                          (0 if it is out of reach or cannot be broken). Reach: {REACH:.0f} blocks from your
+                          eyes ({1.4} above your feet) to the block's centre.
+place(x, y, z) -> bool    put one block of your selected slot into that cell (one frame). The cell must
+                          be air or water, within reach, nobody in it, and next to a block it can attach to.
+items() -> list           [{{"kind", "x", "y", "z"}}] blocks lying on the ground within {VIEW_RADIUS:.0f} blocks
+inventory() -> list       your 36 slots: None or {{"kind": str, "count": int}}; 0-8 are the item bar
+selected() -> int         your selected item bar slot; select(i) chooses slot i (0-8)
 wait(seconds=0)           stand still that long; wait(0) is one frame
 say(text)                 speak from inside a program
 now() -> float            game time in seconds
@@ -112,7 +129,8 @@ def ascii_map(world, cx, cy, marks):
     return x0, y0, "\n".join(rows)
 
 
-def status(world, me, others, program, program_age, game_time, program_log=(), still_for=0.0):
+def status(world, me, others, program, program_age, game_time, program_log=(), still_for=0.0,
+           inventory=None, drops=()):
     """others: [(name, character)]. program: description or None. program_log:
     the running program's latest print() lines. still_for: seconds since you last moved."""
     lines = [f"[status] game time {game_time:.0f} s. You are at ({me.x:.1f}, {me.y:.1f}), feet at z {me.z:.1f}"
@@ -130,6 +148,19 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
             seen.append(f"{name} at ({other.x:.1f}, {other.y:.1f}), feet at z {other.z:.1f}, {d:.1f} blocks away")
             marks[(int(other.x), int(other.y))] = name[0].upper()
     lines.append("You see: " + ("; ".join(seen) if seen else "nobody."))
+    if inventory is not None:
+        held = {}
+        for slot in inventory.slots:
+            if slot:
+                held[TILE_NAMES[slot[0]]] = held.get(TILE_NAMES[slot[0]], 0) + slot[1]
+        sel = inventory.slots[inventory.selected]
+        lines.append("Inventory: " + (", ".join(f"{k} x{v}" for k, v in held.items()) if held else "empty")
+                     + f"; selected slot {inventory.selected} ({TILE_NAMES[sel[0]] + ' x' + str(sel[1]) if sel else 'empty'}).")
+    near = sorted(((math.hypot(d.x - me.x, d.y - me.y), d) for d in drops), key=lambda t: t[0])
+    near = [(dist, d) for dist, d in near if dist <= VIEW_RADIUS]
+    if near:
+        lines.append(f"Blocks lying on the ground nearby ({len(near)}): " + "; ".join(
+            f"{TILE_NAMES[d.kind]} at ({d.x:.1f}, {d.y:.1f}, {d.z:.1f})" for _dist, d in near[:8]))
     x0, y0, grid = ascii_map(world, me.x, me.y, marks)
     lines.append(f"Height map around you: top-left column is ({x0}, {y0}), one character per column, rows go "
                  f"south. Each character is the column's height in base 36 (0-9 then a=10 ... z=35), ~ water, "
