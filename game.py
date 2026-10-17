@@ -22,6 +22,7 @@ Controls:
 
 import ctypes
 import os
+from collections import deque
 import random
 import sys
 import time
@@ -210,6 +211,10 @@ def main():
         c.z = float(c.floor(world, z=MAX_HEIGHT))  # stand on the ground, searching from the sky down
     body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
     npc_moved_at, npc_last_pos = 0.0, (npc.x, npc.y, npc.z)  # for "you have not moved for N s"
+    # where Claude and the player have been: one position every 2 s for the last 20 s, so Claude can
+    # see for itself whether it is getting anywhere
+    trails = {NPC_NAME: deque(maxlen=10), PLAYER_NAME: deque(maxlen=10)}
+    trail_at = -1e9
     sys.setswitchinterval(0.001)  # hand the GIL back to the game quickly while a program computes
     game_time = 0.0
     if "--program" in sys.argv:  # run a program file as Claude, for testing without the LLM
@@ -224,7 +229,7 @@ def main():
         age = game_time - body.run.started if program else 0.0
         program_log = list(body.run.log)[-8:] if program else []
         return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log,
-                              game_time - npc_moved_at, npc_inv, drops.items)
+                              game_time - npc_moved_at, npc_inv, drops.items, trails)
 
     def speak(speaker, name, color, text):
         """Say something out loud: a bubble over the speaker, a log line if the
@@ -478,6 +483,10 @@ def main():
         npc.physics(world, dt)
         if (npc.x, npc.y, npc.z) != npc_last_pos:
             npc_moved_at, npc_last_pos = game_time, (npc.x, npc.y, npc.z)
+        if game_time - trail_at >= 2.0:
+            trail_at = game_time
+            for name, char in ((NPC_NAME, npc), (PLAYER_NAME, player)):
+                trails[name].append((char.x, char.y, char.z))
         while not body.said.empty():
             speak(npc, NPC_NAME, NPC_COLOR, body.said.get())
         while not body.events.empty():

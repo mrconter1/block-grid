@@ -47,7 +47,8 @@ Your body and your mind run at different speeds. Your body runs your program 60 
 never waits for you. Your mind wakes when you hear someone speak (anyone within {hear_radius:.0f}
 blocks), when your program finishes or fails, and otherwise for a check-in every {check_in:.0f} seconds.
 Each wake gives you the events and a status: where you are, what program is running and its latest
-print() lines, who you can see and a small map around you. Only the latest status is shown to you;
+print() lines, who you can see, where you and they have been over the last 20 seconds, your
+inventory, blocks lying nearby and a small map around you. Only the latest status is shown to you;
 older wakes keep just their events. Thinking takes you a few seconds, during which your program keeps
 running, so anything that needs a fast reaction (steering, keeping a distance, noticing you are
 stuck) belongs in the program, and you use check-ins to judge how it is going: let it run, replace
@@ -111,6 +112,11 @@ that finishes."""
 HEIGHT_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
+def trails_self(trails):
+    """The first trail is the one of whoever the status is for."""
+    return next(iter(trails))
+
+
 def ascii_map(world, cx, cy, marks):
     """(2R+1)^2 characters around (cx, cy): each column's height as one base-36
     digit, ~ for water, space outside the world. marks: {(tx, ty): char}."""
@@ -130,7 +136,7 @@ def ascii_map(world, cx, cy, marks):
 
 
 def status(world, me, others, program, program_age, game_time, program_log=(), still_for=0.0,
-           inventory=None, drops=()):
+           inventory=None, drops=(), trails=None):
     """others: [(name, character)]. program: description or None. program_log:
     the running program's latest print() lines. still_for: seconds since you last moved."""
     lines = [f"[status] game time {game_time:.0f} s. You are at ({me.x:.1f}, {me.y:.1f}), feet at z {me.z:.1f}"
@@ -148,6 +154,11 @@ def status(world, me, others, program, program_age, game_time, program_log=(), s
             seen.append(f"{name} at ({other.x:.1f}, {other.y:.1f}), feet at z {other.z:.1f}, {d:.1f} blocks away")
             marks[(int(other.x), int(other.y))] = name[0].upper()
     lines.append("You see: " + ("; ".join(seen) if seen else "nobody."))
+    if trails:
+        lines.append("Positions every 2 s over the last 20 s, oldest first:")
+        for name, trail in trails.items():
+            who = "you" if name == trails_self(trails) else name
+            lines.append(f"  {who}: " + " ".join(f"({x:.1f},{y:.1f},{z:.1f})" for x, y, z in trail))
     if inventory is not None:
         held = {}
         for slot in inventory.slots:
