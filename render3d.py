@@ -23,15 +23,21 @@ from world import (CHAR_HEIGHT, CHAR_SIZE, DIRT, GRASS, GRID_H, GRID_W, MAX_HEIG
 
 CHUNK = 32
 PITCH_MIN, PITCH_MAX = math.radians(15), math.radians(85)
-AO_CURVE = np.array([0.50, 0.68, 0.84, 1.0], dtype=np.float32)   # 0..3 open sides at a corner
-SUN = np.array([-0.45, 0.35, 0.82])                                # towards the sun, in GL axes
+# 0..3 open sides at a corner; the shader turns colours into linear light (gamma 2.2),
+# so these become about 0.49 / 0.65 / 0.81 / 1.0 of the light
+AO_CURVE = np.array([0.72, 0.82, 0.91, 1.0], dtype=np.float32)
+CONTACT_AO = 0.76                                                  # where a wall meets the ground
+SUN = np.array([-0.42, 0.38, 0.72])                                # towards the sun, in GL axes
 SUN = SUN / np.linalg.norm(SUN)
-BG = (0.55, 0.70, 0.88)
+SHADOW_SIZE = 2048
+SKY_ZENITH, SKY_HORIZON = (0.33, 0.55, 0.85), (0.74, 0.84, 0.94)
+FOG_START, FOG_END = 95.0, 190.0                                   # blocks from the player
 VERTEX_FORMAT = "3f 3f 3f 2f"   # position, colour (albedo x AO), normal, uv
 
 WORLD_VS = """
 #version 330
 uniform mat4 mvp;
+uniform mat4 light_mvp;
 in vec3 in_pos;
 in vec3 in_color;
 in vec3 in_normal;
@@ -39,11 +45,16 @@ in vec2 in_uv;
 out vec3 v_color;
 out vec3 v_normal;
 out vec2 v_uv;
+out vec4 v_light;
+out vec3 v_pos;
 void main() {
     gl_Position = mvp * vec4(in_pos, 1.0);
     v_color = in_color;
     v_normal = in_normal;
     v_uv = in_uv;
+    v_pos = in_pos;
+    // look the shadow up a little off the surface, along the normal: no acne, no gaps
+    v_light = light_mvp * vec4(in_pos + in_normal * 0.06, 1.0);
 }
 """
 
@@ -51,20 +62,90 @@ WORLD_FS = """
 #version 330
 uniform float grid;
 uniform vec3 sun;
+uniform vec3 view_dir;      // from the camera into the scene
+uniform vec3 focus;         // the player, for distance haze
+uniform vec3 sky_horizon;
+uniform float fog_start;
+uniform float fog_end;
+uniform sampler2DShadow shadow_map;
 in vec3 v_color;
 in vec3 v_normal;
 in vec2 v_uv;
+in vec4 v_light;
+in vec3 v_pos;
 out vec4 f_color;
+
+float sun_visible() {
+    vec3 p = v_light.xyz / v_light.w * 0.5 + 0.5;
+    if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
+    float lit = 0.0;
+    vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+            lit += texture(shadow_map, vec3(p.xy + vec2(x, y) * texel, p.z - 0.0004));
+    return lit / 9.0;
+}
+
+vec3 aces(vec3 x) {
+    return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
 void main() {
     vec3 n = normalize(v_normal);
-    float diffuse = max(dot(n, sun), 0.0);
-    float sky = 0.5 + 0.5 * n.z;                       // more sky light on faces that look up
-    vec3 light = vec3(1.0, 0.96, 0.88) * diffuse * 0.75 + mix(vec3(0.30, 0.28, 0.26), vec3(0.42, 0.48, 0.58), sky);
+    vec3 albedo = pow(v_color, vec3(2.2));                // colours and AO into linear light
+    float ndl = max(dot(n, sun), 0.0);
+    float shadow = ndl > 0.0 ? sun_visible() : 0.0;
+    vec3 sun_light = vec3(1.0, 0.93, 0.82) * 1.5 * ndl * shadow;
+    vec3 sky_light = mix(vec3(0.15, 0.13, 0.10), vec3(0.28, 0.36, 0.50), 0.5 + 0.5 * n.z);  // bounce .. sky
+    vec3 color = albedo * (sun_light + sky_light);
+    // water: a sun glint
+    if (v_color.b > v_color.r * 1.6 && v_color.b > v_color.g * 1.15 && n.z > 0.5) {
+        vec3 h = normalize(sun - view_dir);
+        color += vec3(1.0, 0.95, 0.85) * pow(max(dot(n, h), 0.0), 90.0) * 1.6 * shadow;
+    }
+    color = aces(color * 0.6);
     vec2 w = fwidth(v_uv);
     float ex = min(v_uv.x, 1.0 - v_uv.x) / max(w.x, 1e-5);
     float ey = min(v_uv.y, 1.0 - v_uv.y) / max(w.y, 1e-5);
-    float line = 1.0 - clamp(min(ex, ey), 0.0, 1.0);
-    f_color = vec4(v_color * light * (1.0 - 0.32 * line * grid), 1.0);
+    color *= 1.0 - 0.25 * (1.0 - clamp(min(ex, ey), 0.0, 1.0)) * grid;
+    color = pow(color, vec3(1.0 / 2.2));
+    float haze = smoothstep(fog_start, fog_end, distance(v_pos.xy, focus.xy));
+    f_color = vec4(mix(color, sky_horizon, haze), 1.0);
+}
+"""
+
+SHADOW_VS = """
+#version 330
+uniform mat4 light_mvp;
+in vec3 in_pos;
+void main() {
+    gl_Position = light_mvp * vec4(in_pos, 1.0);
+}
+"""
+
+SHADOW_FS = """
+#version 330
+void main() {}
+"""
+
+SKY_VS = """
+#version 330
+in vec2 in_pos;
+out float v_h;
+void main() {
+    gl_Position = vec4(in_pos, 0.9999, 1.0);
+    v_h = in_pos.y * 0.5 + 0.5;
+}
+"""
+
+SKY_FS = """
+#version 330
+uniform vec3 zenith;
+uniform vec3 horizon;
+in float v_h;
+out vec4 f_color;
+void main() {
+    f_color = vec4(mix(horizon, zenith, smoothstep(0.0, 1.0, v_h)), 1.0);
 }
 """
 
@@ -232,8 +313,17 @@ class Renderer3D:
         self.world_prog = self.ctx.program(vertex_shader=WORLD_VS, fragment_shader=WORLD_FS)
         self.flat_prog = self.ctx.program(vertex_shader=FLAT_VS, fragment_shader=FLAT_FS)
         self.overlay_prog = self.ctx.program(vertex_shader=OVERLAY_VS, fragment_shader=OVERLAY_FS)
+        self.shadow_prog = self.ctx.program(vertex_shader=SHADOW_VS, fragment_shader=SHADOW_FS)
+        self.sky_prog = self.ctx.program(vertex_shader=SKY_VS, fragment_shader=SKY_FS)
+        self.shadow_tex = self.ctx.depth_texture((SHADOW_SIZE, SHADOW_SIZE))
+        self.shadow_tex.compare_func = "<="
+        self.shadow_tex.filter = moderngl.LINEAR, moderngl.LINEAR   # hardware 2x2 PCF on top of ours
+        self.shadow_fbo = self.ctx.framebuffer(depth_attachment=self.shadow_tex)
+        self.light_mvp = np.identity(4)
         quad = np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype=np.float32)
-        self.overlay_vao = self.ctx.vertex_array(self.overlay_prog, [(self.ctx.buffer(quad), "2f", "in_pos")])
+        quad_buf = self.ctx.buffer(quad)
+        self.overlay_vao = self.ctx.vertex_array(self.overlay_prog, [(quad_buf, "2f", "in_pos")])
+        self.sky_vao = self.ctx.vertex_array(self.sky_prog, [(quad_buf, "2f", "in_pos")])
         self.overlay_tex = None
         self.size = size
         self.ppb = 32.0                  # zoom: pixels per block
@@ -307,17 +397,20 @@ class Renderer3D:
             colors_l.append(COLOR_TABLE[kinds] + jitter(sx * 7 + sz, sy)[:, None])
             normals_l.append(np.broadcast_to(np.array(normal, dtype=np.float32), (total, 3)))
             # contact shadow: the bottom edge of the lowest exposed block meets the ground in front
-            bottom = np.where(sz == base, 0.62, 1.0).astype(np.float32)
+            bottom = np.where(sz == base, CONTACT_AO, 1.0).astype(np.float32)
             ao_l.append(np.stack([bottom, bottom, np.ones(total, np.float32), np.ones(total, np.float32)], 1))
 
         verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
                                       np.concatenate(normals_l), np.concatenate(ao_l))
         old = self.chunks.pop((cx, cy), None)
         if old:
-            old.release()
+            for res in old:
+                res.release()
         vbo, ibo = self.ctx.buffer(verts), self.ctx.buffer(idx)
-        self.chunks[(cx, cy)] = self.ctx.vertex_array(
-            self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")], ibo)
+        vao = self.ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")],
+                                    ibo)
+        shadow_vao = self.ctx.vertex_array(self.shadow_prog, [(vbo, "3f 3x4 3x4 2x4", "in_pos")], ibo)
+        self.chunks[(cx, cy)] = (vao, shadow_vao, vbo, ibo)
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
@@ -361,6 +454,23 @@ class Renderer3D:
         self.view, self.proj = view, proj
         self.mvp = proj @ view
         self.eye = eye
+        self.view_dir = -d
+        self.focus = target
+        self.set_light(target, max(sw, sh) / 2 / self.ppb)
+
+    def set_light(self, target, view_half):
+        """Orthographic sun camera around the player, big enough for what is on screen,
+        snapped to whole shadow-map texels so shadows do not shimmer as the player moves."""
+        half = max(40.0, min(170.0, view_half * 1.15))
+        up = np.array([0.0, 0.0, 1.0])
+        side = np.cross(SUN, up)
+        side /= np.linalg.norm(side)
+        upv = np.cross(side, SUN)
+        texel = 2 * half / SHADOW_SIZE
+        snapped = target - side * (np.dot(target, side) % texel) - upv * (np.dot(target, upv) % texel)
+        eye = snapped + SUN * 200.0
+        view = look_at(eye, snapped, up)
+        self.light_mvp = ortho(half, half, 50.0, 400.0) @ view
 
     def to_screen(self, x, y, z):
         """World point -> window pixel (x, y)."""
@@ -462,25 +572,57 @@ class Renderer3D:
         None. Draws world, characters, the hover outline and the UI."""
         self.sync_world()
         ctx = self.ctx
-        ctx.clear(*BG, depth=1.0)
-        ctx.enable(moderngl.DEPTH_TEST)
-        ctx.disable(moderngl.BLEND)
         mvp = self.mvp.T.astype(np.float32).tobytes()  # column-major for GL
-        self.world_prog["mvp"].write(mvp)
-        self.world_prog["sun"].value = tuple(SUN)
-        self.world_prog["grid"].value = 1.0 if show_grid else 0.0
-        for vao in self.chunks.values():
-            vao.render()
+        light_mvp = self.light_mvp.T.astype(np.float32).tobytes()
 
         verts = []
         for char, color, highlight in characters:
             if highlight:  # lighter, as if lit up
                 color = tuple(int(c + (255 - c) * 0.45) for c in color)
             verts += self.box(char.x, char.y, char.z, CHAR_SIZE, CHAR_HEIGHT, color)
-        if verts:
-            vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes())
-            self.world_prog["grid"].value = 0.0
-            vao = ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")])
+        char_vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes()) if verts else None
+
+        # 1. shadow map: the depth of everything as the sun sees it
+        self.shadow_fbo.use()
+        self.shadow_fbo.clear(depth=1.0)
+        ctx.enable(moderngl.DEPTH_TEST)
+        ctx.disable(moderngl.BLEND)
+        self.shadow_prog["light_mvp"].write(light_mvp)
+        for _vao, shadow_vao, _vbo, _ibo in self.chunks.values():
+            shadow_vao.render()
+        if char_vbo:
+            sv = ctx.vertex_array(self.shadow_prog, [(char_vbo, "3f 3x4 3x4 2x4", "in_pos")])
+            sv.render()
+            sv.release()
+
+        # 2. the screen: sky, then world and characters lit by sun and sky
+        ctx.screen.use()
+        ctx.viewport = (0, 0, self.size[0], self.size[1])
+        ctx.clear(*SKY_HORIZON, depth=1.0)
+        ctx.disable(moderngl.DEPTH_TEST)
+        self.sky_prog["zenith"].value = SKY_ZENITH
+        self.sky_prog["horizon"].value = SKY_HORIZON
+        self.sky_vao.render(moderngl.TRIANGLE_STRIP)
+        ctx.enable(moderngl.DEPTH_TEST)
+        prog = self.world_prog
+        prog["mvp"].write(mvp)
+        prog["light_mvp"].write(light_mvp)
+        prog["sun"].value = tuple(SUN)
+        prog["view_dir"].value = tuple(self.view_dir)
+        prog["focus"].value = tuple(self.focus)
+        prog["sky_horizon"].value = SKY_HORIZON
+        prog["fog_start"].value = FOG_START
+        prog["fog_end"].value = FOG_END
+        prog["grid"].value = 1.0 if show_grid else 0.0
+        self.shadow_tex.use(1)
+        prog["shadow_map"].value = 1
+        for vao, _sv, _vbo, _ibo in self.chunks.values():
+            vao.render()
+
+        if char_vbo:
+            vbo = char_vbo
+            prog["grid"].value = 0.0
+            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, "in_pos", "in_color", "in_normal", "in_uv")])
             vao.render()
             vao.release()
             # silhouettes where a character is hidden behind terrain
@@ -525,4 +667,5 @@ class Renderer3D:
             self.overlay_tex.swizzle = "".join(byte[m] for m in surf.get_masks())
         self.overlay_tex.write(surf.get_view("2"))
         self.overlay_tex.use(0)
+        self.overlay_prog["tex"].value = 0
         self.overlay_vao.render(moderngl.TRIANGLE_STRIP)
