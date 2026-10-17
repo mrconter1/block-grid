@@ -142,6 +142,9 @@ uniform float water;
 uniform float sea_level;
 uniform float clip_z;       // the reflection pass draws only what is above the water
 uniform float detail_dist;  // surface patterns only this close (0: none, for the cheap reflection pass)
+uniform float cut_z;        // under a roof: nothing from this height up is drawn near the player (1000: off)
+uniform float cut_radius;   // how far around the player the roof is cut away
+uniform float tunnel;       // occluders this close to the player are seen through along the view line
 uniform sampler2D reflection;
 uniform vec2 screen;
 uniform sampler2DShadow shadow_map;
@@ -296,6 +299,17 @@ vec3 aces(vec3 x) {
 
 void main() {
     if (v_pos.z < clip_z) discard;
+    // see the player: a cut-away of the roof over them, and a narrow tunnel through whatever stands
+    // between the camera and them close by (walls, trunks); both only near the player
+    vec2 off = v_pos.xy - focus.xy;
+    float near_player = dot(off, off);
+    if (near_player < cut_radius * cut_radius
+        && (v_pos.z > cut_z + 0.01 || (v_pos.z > cut_z - 0.01 && v_normal.z < -0.5))) discard;
+    if (near_player < tunnel * tunnel && v_pos.z > focus.z - 0.95) {   // never the floor under them
+        vec3 seg = focus - eye;
+        float t = dot(v_pos - eye, seg) / dot(seg, seg);
+        if (t > 0.0 && t < 0.97 && distance(v_pos, eye + seg * t) < 1.1) discard;
+    }
     vec3 n = normalize(v_normal);
     vec3 base = v_color;
     bool plant = (v_material >= 15 && v_material <= 17) || v_material == 20 || v_material == 21;   // cut-outs
@@ -1159,6 +1173,7 @@ class Renderer3D:
         self.mvp = proj @ view
         self.eye = eye
         self.focus = target
+        self.cut = self.cut_for(x, y, z)
         # shadows matter most near the player; cover roughly what fills the screen around them
         self.set_light(target, self.distance * math.tan(FOV / 2) * 2.2 * sw / max(1, sh) + 10)
 
@@ -1177,14 +1192,50 @@ class Renderer3D:
         view = look_at(eye, snapped, up)
         self.light_mvp = ortho(half, half, 50.0, 400.0) @ view
 
+    CUT_RADIUS = 10.0   # blocks around the player where a roof over them is cut away
+    TUNNEL = 6.0        # blocks around the player where occluders are seen through
+
+    def cut_for(self, x, y, z):
+        """The cut-away for a player whose head-height point is (x, y, z) (world): the height from
+        which a roof over them is not drawn, or 1000 when nothing is above their head."""
+        w = self.world
+        tx, ty, floor_z = math.floor(x), math.floor(y), math.floor(z - 1.0 + 1e-6)
+        if not w.inside(tx, ty):
+            return 1000.0
+        above = w.voxels[ty, tx, min(MAX_HEIGHT, floor_z + 2):]
+        return float(floor_z + 3) if OPAQUE[above].any() else 1000.0
+
+    def cut_away(self, x, y, z, eye=None, focus=None):
+        """Is cell (x, y, z) (world) hidden by the cut-away, so that the camera and the mouse
+        should pass through it?"""
+        fx, fy = self.focus[0], -self.focus[1]
+        d2 = (x + 0.5 - fx) ** 2 + (y + 0.5 - fy) ** 2
+        if d2 < self.CUT_RADIUS ** 2 and z + 1 > self.cut + 0.01:
+            return True
+        if d2 < self.TUNNEL ** 2 and z + 1 > self.focus[2] - 0.95:
+            e = np.array(self.eye if eye is None else eye)
+            f = np.array(self.focus if focus is None else focus)
+            c = np.array([x + 0.5, -(y + 0.5), z + 0.5])
+            seg = f - e
+            t = float(np.dot(c - e, seg) / max(1e-9, np.dot(seg, seg)))
+            if 0.0 < t < 0.97 and np.linalg.norm(e + seg * t - c) < 1.1:
+                return True
+        return False
+
     def camera_clear(self, x, y, z, d):
         """How far back the camera can go towards its distance before it would end up inside a
         block (stepping out from the player along the view direction)."""
         w = self.world
+        cut = self.cut_for(x, y, z)
         dist, step = 0.0, 0.25
         while dist + step <= self.distance:
             px, py, pz = x + d[0] * (dist + step), y - d[1] * (dist + step), z + d[2] * (dist + step)
             if pz < MAX_HEIGHT and w.blocking(math.floor(px), math.floor(py), math.floor(pz)) and pz >= 0:
+                # near the player, walls and roofs are cut away rather than pulling the camera in
+                near = (px - x) ** 2 + (py - y) ** 2
+                if near < self.TUNNEL ** 2 or (near < self.CUT_RADIUS ** 2 and math.floor(pz) + 1 > cut + 0.01):
+                    dist += step
+                    continue
                 return max(1.5, dist - 0.3)
             dist += step
         return self.distance
@@ -1237,7 +1288,7 @@ class Renderer3D:
             if z < 0 or (z >= MAX_HEIGHT and d[2] > 0):
                 return None
             if w.inside(x, y) and 0 <= z < MAX_HEIGHT and w.voxels[y, x, z] != AIR and \
-                    (include_water or w.voxels[y, x, z] != WATER):
+                    (include_water or w.voxels[y, x, z] != WATER) and not self.cut_away(x, y, z):
                 return (x, y, z), normal
             axis = min(range(3), key=lambda i: t_next[i])
             t = t_next[axis]
@@ -1401,6 +1452,7 @@ class Renderer3D:
         prog["water"].value = 0.0
         prog["time"].value = self.time
         prog["sea_level"].value = float(SEA_LEVEL)
+        prog["cut_z"].value, prog["cut_radius"].value, prog["tunnel"].value = 1000.0, 0.0, 0.0   # off in the mirror
         prog["grid"].value = 0.0
         self.shadow_tex.use(1)
         prog["shadow_map"].value = 1
@@ -1428,6 +1480,7 @@ class Renderer3D:
                 res[0].render()
         prog["clip_z"].value = -1000.0
         prog["detail_dist"].value = 70.0
+        prog["cut_z"].value, prog["cut_radius"].value, prog["tunnel"].value = self.cut, self.CUT_RADIUS, self.TUNNEL
 
         # 3. the screen: sky, then world and characters lit by sun and sky
         ctx.screen.use()
