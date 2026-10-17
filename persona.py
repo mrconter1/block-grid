@@ -29,7 +29,8 @@ standing on top of it has their feet at that height. Sea level is
 {SEA_LEVEL}: lakes and the sea fill every open cell below it with water, over a sandy bottom that
 gets deeper away from the shore. You can swim: in water you move at about half speed and slowly
 sink to the bottom; jump() swims up, and once your upper body is out of the water at the surface,
-jump() leaps out, high enough to get onto a bank one block above the water. Anyone can break any block except
+jump() leaps out, but only onto ground level with the water surface (the beaches at the water's
+edge), not onto a bank one block above it. Anyone can break any block except
 water (it takes time: grass and sand {BREAK_TIME[GRASS]} s, dirt {BREAK_TIME[DIRT]} s, stone {BREAK_TIME[STONE]} s)
 and place blocks from their inventory, so the world changes. A broken block drops as an item that
 falls to the ground; whoever walks within {PICKUP_RADIUS} blocks of it picks it up automatically

@@ -18,7 +18,7 @@ SWIM_SPEED = 0.55  # horizontal speed factor in water
 SWIM_UP = 3.6      # blocks per second upwards while swimming
 WATER_GRAVITY = 9.0
 SINK_SPEED = 2.2
-LEAP_SPEED = 10.0  # out of the water onto a bank: rises ~1.67 blocks from floating height
+LEAP_SPEED = JUMP_SPEED  # out of the water: from floating height this only reaches a bank level with the surface
 
 AIR, GRASS, DIRT, SAND, WATER, STONE = range(6)
 TILE_NAMES = {GRASS: "grass", DIRT: "dirt", SAND: "sand", WATER: "water", STONE: "stone"}
@@ -149,6 +149,11 @@ def generate_world(seed=None):
                 # sea floor: one block under the surface at the shore, deeper further out
                 height[y, x] = max(2, SEA_LEVEL - 1 - int((0.30 - n) * 45))
                 top[y, x] = SAND
+                continue
+            if n < 0.322:
+                # the water's edge: a strip of beach level with the surface, where you can
+                # climb out of the water
+                height[y, x], top[y, x] = SEA_LEVEL, SAND
                 continue
             # gentle rolling land, then much steeper mountains (cliffs that need a path)
             h = SEA_LEVEL + 1 + (n - 0.30) * 14
