@@ -239,7 +239,7 @@ def main():
     hand_cursor = False
     mouse_moved_at, mouse_inside = -1e9, True  # the block hover shows while the mouse is in use
     stones = 0  # blocks of stone the player is carrying
-    rotating = False  # right mouse button held
+    rotating, rotate_from = False, (0, 0)  # right mouse button held, and where the cursor was
 
     def block_action(tx, ty):
         """What a click on column (tx, ty) would do: ("pick" | "place" | None, reason)."""
@@ -330,9 +330,14 @@ def main():
                 elif event.key in (pygame.K_t, pygame.K_RETURN, pygame.K_KP_ENTER):
                     chat.open()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
-                rotating = True  # hold the right button and drag to orbit the camera
-            elif event.type == pygame.MOUSEBUTTONUP and event.button == 3:
+                # hold the right button and drag to orbit the camera: the cursor hides and the
+                # mouse reports raw movement, so it never stops at the screen edge
+                rotating, rotate_from = True, event.pos
+                pygame.mouse.set_relative_mode(True)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 3 and rotating:
                 rotating = False
+                pygame.mouse.set_relative_mode(False)
+                pygame.mouse.set_pos(rotate_from)  # the cursor comes back where it was
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 mx, my = event.pos
                 mouse_moved_at = now
