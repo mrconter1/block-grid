@@ -31,6 +31,7 @@ import time
 
 import gamelog
 import persona
+from animals import COW_COLOR, spawn_cows
 from body import VIEW_RADIUS, Body
 from brain import Brain
 from chat import HEAR_RADIUS, MUTED, ChatLog
@@ -223,6 +224,8 @@ def main():
     npc = Character(GRID_W / 2 + 3.5, GRID_H / 2 + 0.5)
     for c in (player, npc):
         c.z = float(c.floor(world, z=MAX_HEIGHT))  # stand on the ground, searching from the sky down
+    cows = spawn_cows(world, (GRID_W / 2, GRID_H / 2))
+    log.info("%d cows", len(cows))
     body = Body(npc, world, NPC_NAME, lambda: [(PLAYER_NAME, player)], HEAR_RADIUS)
     npc_moved_at, npc_last_pos = 0.0, (npc.x, npc.y, npc.z)  # for "you have not moved for N s"
     # where Claude and the player have been: one position every 2 s for the last 20 s, so Claude can
@@ -239,7 +242,8 @@ def main():
         program = body.description
         age = game_time - body.run.started if program else 0.0
         program_log = list(body.run.log)[-8:] if program else []
-        return persona.status(world, npc, [(PLAYER_NAME, player)], program, age, game_time, program_log,
+        return persona.status(world, npc, [(PLAYER_NAME, player)] + [("cow", c) for c in cows
+                              if (c.x - npc.x) ** 2 + (c.y - npc.y) ** 2 < 25 ** 2][:6], program, age, game_time, program_log,
                               game_time - npc_moved_at, npc_inv, drops.items, trails, clock(view.time_of_day))
 
     def speak(speaker, name, color, text):
@@ -633,6 +637,9 @@ def main():
         view.time_of_day = (view.day_start + game_time / DAY_LENGTH) % 1.0
         body.tick(dt, game_time)
         npc.physics(world, dt)
+        for cow in cows:
+            if abs(cow.x - player.x) < 120 and abs(cow.y - player.y) < 120:   # far herds rest
+                cow.update(world, dt)
         if (npc.x, npc.y, npc.z) != npc_last_pos:
             npc_moved_at, npc_last_pos = game_time, (npc.x, npc.y, npc.z)
         if game_time - trail_at >= 2.0:
@@ -707,7 +714,10 @@ def main():
         inv_ui.draw(pygame.mouse.get_pos(), now)
 
         mining = (*breaker.target, breaker.fraction(world)) if breaker.target else None
-        view.frame([(player, PLAYER_COLOR, False, "human"), (npc, NPC_COLOR, hovering, "robot")], show_grid, canvas, hover,
+        near_cows = [(c, COW_COLOR, False, "cow") for c in cows
+                     if (c.x - player.x) ** 2 + (c.y - player.y) ** 2 < 110 ** 2]
+        view.frame([(player, PLAYER_COLOR, False, "human"), (npc, NPC_COLOR, hovering, "robot")] + near_cows,
+                   show_grid, canvas, hover,
                    drops=drops.items, mining=mining)
         work = time.perf_counter() - now
         pygame.display.flip()

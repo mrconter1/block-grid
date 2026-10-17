@@ -756,48 +756,83 @@ MODELS = {
         ((0, 0, 1.33), (0.04, 0.04, 0.26), METAL, None, 0),         # antenna
         ((0, 0, 1.5), (0.09, 0.09, 0.09), (255, 120, 70), None, 0),
     ],
+    # a cow: legs move in diagonal pairs like a real walk (front left with back right)
+    "cow": [
+        ((0.42, 0.2, 0.37), (0.17, 0.17, 0.74), "main", 0.74, 1),     # legs
+        ((0.42, -0.2, 0.37), (0.17, 0.17, 0.74), "main", 0.74, -1),
+        ((-0.42, 0.2, 0.37), (0.17, 0.17, 0.74), "main", 0.74, -1),
+        ((-0.42, -0.2, 0.37), (0.17, 0.17, 0.74), "main", 0.74, 1),
+        ((0.42, 0.2, 0.03), (0.18, 0.18, 0.06), (40, 34, 30), 0.74, 1),     # hooves
+        ((0.42, -0.2, 0.03), (0.18, 0.18, 0.06), (40, 34, 30), 0.74, -1),
+        ((-0.42, 0.2, 0.03), (0.18, 0.18, 0.06), (40, 34, 30), 0.74, -1),
+        ((-0.42, -0.2, 0.03), (0.18, 0.18, 0.06), (40, 34, 30), 0.74, 1),
+        ((0, 0, 1.06), (1.25, 0.66, 0.62), "main", None, 0),          # body
+        ((0.15, 0.333, 1.12), (0.42, 0.01, 0.34), (34, 30, 28), None, 0),   # patches
+        ((-0.35, -0.333, 1.0), (0.38, 0.01, 0.3), (34, 30, 28), None, 0),
+        ((-0.2, 0.0, 1.373), (0.5, 0.4, 0.01), (34, 30, 28), None, 0),
+        ((0.25, 0, 0.73), (0.32, 0.3, 0.06), (232, 160, 160), None, 0),     # udder
+        ((0.8, 0, 1.28), (0.38, 0.46, 0.44), "main", None, 0),        # head
+        ((1.0, 0, 1.17), (0.06, 0.38, 0.22), (232, 160, 160), None, 0),     # muzzle
+        ((0.995, 0.11, 1.38), (0.01, 0.07, 0.07), (20, 18, 16), None, 0),   # eyes
+        ((0.995, -0.11, 1.38), (0.01, 0.07, 0.07), (20, 18, 16), None, 0),
+        ((0.85, 0.25, 1.52), (0.06, 0.12, 0.06), (230, 220, 190), None, 0), # horns
+        ((0.85, -0.25, 1.52), (0.06, 0.12, 0.06), (230, 220, 190), None, 0),
+        ((0.75, 0.0, 1.505), (0.24, 0.3, 0.01), (34, 30, 28), None, 0),      # dark crown
+        ((-0.64, 0, 1.0), (0.05, 0.06, 0.5), "main", None, 0),        # tail
+    ],
 }
 
 
+_MODEL_ARRAYS = {}
+_SIGNS = np.array([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]],
+                  dtype=np.float64)
+_QUADS = np.array([(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)])
+_TRI = np.array([0, 1, 2, 0, 2, 3])
+
+
+def _model_arrays(style):
+    if style not in _MODEL_ARRAYS:
+        parts = MODELS[style]
+        _MODEL_ARRAYS[style] = (
+            np.array([p[0] for p in parts], dtype=np.float64),
+            np.array([p[1] for p in parts], dtype=np.float64),
+            [p[2] for p in parts],
+            np.array([p[3] if p[3] is not None else 0.0 for p in parts]),
+            np.array([p[4] if p[3] is not None else 0 for p in parts], dtype=np.float64))
+    return _MODEL_ARRAYS[style]
+
+
 def model_vertices(char, style, color, highlight=False):
-    """World-format vertices (6 per face) for a character drawn as its model, turned to face
-    char.facing, with limbs swinging by its stride."""
-    parts = MODELS[style]
-    f = char.facing
-    fwd = np.array([math.cos(f), math.sin(f)])          # world x, y (south)
-    left = np.array([math.sin(f), -math.cos(f)])
+    """World-format vertices (6 per face, float32 array) for a character drawn as its model,
+    turned to face char.facing, with limbs swinging by its stride. All parts at once in numpy."""
+    centres, sizes, cols, pivots, dirs = _model_arrays(style)
+    rgb = np.array([color if c == "main" else c for c in cols], dtype=np.float32)
+    if highlight:
+        rgb = rgb + (255 - rgb) * 0.45
+    rgb /= 255.0
+    local = centres[:, None, :] + _SIGNS[None] * (sizes[:, None, :] / 2)      # [parts, 8, 3]
     swing = math.sin(char.stride * 3.2) * 0.65 * char.walking
-    signs = np.array([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]])
-    quads = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
-    out = []
-    for (cu, cv, cw), (su, sv, sw), col, pivot, direction in parts:
-        rgb = color if col == "main" else col
-        if highlight:
-            rgb = tuple(int(c + (255 - c) * 0.45) for c in rgb)
-        c = list(np.array(rgb, dtype=np.float32) / 255.0)
-        local = np.array([cu, cv, cw]) + signs * (np.array([su, sv, sw]) / 2)
-        if pivot is not None and direction:
-            a = swing * direction
-            u, w = local[:, 0].copy(), local[:, 2] - pivot
-            local[:, 0] = u * math.cos(a) - w * math.sin(a)
-            local[:, 2] = pivot + u * math.sin(a) + w * math.cos(a)
-        wx = char.x + local[:, 0] * fwd[0] + local[:, 1] * left[0]
-        wy = char.y + local[:, 0] * fwd[1] + local[:, 1] * left[1]
-        wz = char.z + local[:, 2]
-        pts = np.stack([wx, -wy, wz], 1)                  # GL axes
-        centre = pts.mean(0)
-        for q in quads:
-            a_, b_, c_, d_ = (pts[i] for i in q)
-            n = np.cross(b_ - a_, d_ - a_)
-            n /= (np.linalg.norm(n) or 1)
-            if np.dot(n, (a_ + c_) / 2 - centre) < 0:
-                n = -n
-            for p_ in (a_, b_, c_, a_, c_, d_):
-                out.extend(p_)
-                out.extend(c)
-                out.extend(n)
-                out.extend((0.5, 0.5, 1.0, 0.0))
-    return out
+    a = (swing * dirs)[:, None]
+    u, w = local[..., 0].copy(), local[..., 2] - pivots[:, None]
+    swinging = dirs[:, None] != 0
+    local[..., 0] = np.where(swinging, u * np.cos(a) - w * np.sin(a), u)
+    local[..., 2] = np.where(swinging, pivots[:, None] + u * np.sin(a) + w * np.cos(a), local[..., 2])
+    f = char.facing
+    cf, sf = math.cos(f), math.sin(f)
+    wx = char.x + local[..., 0] * cf + local[..., 1] * sf
+    wy = char.y + local[..., 0] * sf - local[..., 1] * cf
+    pts = np.stack([wx, -wy, char.z + local[..., 2]], -1)                    # GL axes [parts, 8, 3]
+    quads = pts[:, _QUADS]                                                     # [parts, 6, 4, 3]
+    n = np.cross(quads[:, :, 1] - quads[:, :, 0], quads[:, :, 3] - quads[:, :, 0])
+    n /= np.linalg.norm(n, axis=-1, keepdims=True) + 1e-9
+    outward = ((quads[:, :, 0] + quads[:, :, 2]) / 2 - pts.mean(1)[:, None]) * n
+    n = np.where(outward.sum(-1, keepdims=True) < 0, -n, n)
+    verts = quads[:, :, _TRI]                                                  # [parts, 6, 6, 3]
+    P = len(centres)
+    col = np.broadcast_to(rgb[:, None, None, :], (P, 6, 6, 3))
+    nor = np.broadcast_to(n[:, :, None, :], (P, 6, 6, 3))
+    extra = np.broadcast_to(np.array([0.5, 0.5, 1.0, 0.0]), (P, 6, 6, 4))
+    return np.concatenate([verts, col, nor, extra], -1).astype(np.float32).reshape(-1)
 
 
 class Renderer3D:
@@ -1228,11 +1263,12 @@ class Renderer3D:
 
         verts = []
         for char, color, highlight, *style in characters:
-            verts += model_vertices(char, style[0] if style else "human", color, highlight)
+            verts.append(model_vertices(char, style[0] if style else "human", color, highlight))
         for i, item in enumerate(drops):   # blocks on the ground: small cubes that bob
             bob = 0.08 + 0.05 * math.sin(self.time * 3.0 + i * 1.7)
-            verts += self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, COLORS[item.kind])
-        char_vbo = ctx.buffer(np.array(verts, dtype=np.float32).tobytes()) if verts else None
+            verts.append(np.array(self.box(item.x, item.y, item.z + bob, ITEM_SIZE, ITEM_SIZE, COLORS[item.kind]),
+                                  dtype=np.float32))
+        char_vbo = ctx.buffer(np.concatenate(verts).tobytes()) if verts else None
 
         # 1. shadow map: the depth of everything as the sun sees it
         self.shadow_fbo.use()
