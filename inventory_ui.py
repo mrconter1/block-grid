@@ -244,7 +244,7 @@ class InventoryUI:
         pg, surf = self.pg, self.canvas.surface
         if self.open:
             rects, panel, recipes_box = self.panel_layout()
-            surf.fill((0, 0, 0, 120))
+            self.canvas.mark(surf.fill((0, 0, 0, 120)))
             pg.draw.rect(surf, (28, 30, 38, 250), panel, border_radius=S(10))
             title = "Chest" if self.mode == "chest" else "Inventory"
             surf.blit(self.font.render(title, True, (230, 230, 235)), (panel.x + S(16), panel.y + S(12)))
@@ -272,10 +272,12 @@ class InventoryUI:
             rects = self.hotbar_rects()
             for (inv, i), rect in rects.items():
                 self.draw_slot(surf, rect, inv.slots[i], selected=(i == self.inv.selected))
+                self.canvas.mark(rect)
             self.slot_rects = rects
             self.recipe_rects = []
             kind = self.inv.selected_kind
             if kind is not None:
                 name = self.name_font.render(name_of(kind).replace("_", " "), True, (240, 240, 240))
                 first = rects[(self.inv, 0)]
-                surf.blit(name, ((surf.get_width() - name.get_width()) // 2, first.y - name.get_height() - S(4)))
+                self.canvas.mark(surf.blit(name, ((surf.get_width() - name.get_width()) // 2,
+                                                  first.y - name.get_height() - S(4))))

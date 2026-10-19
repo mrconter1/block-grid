@@ -298,6 +298,9 @@ vec3 aces(vec3 x) {
 }
 
 void main() {
+#ifndef OPAQUE_ONLY
+    // (OPAQUE_ONLY: the build for solid terrain away from the player. Without any discard in the
+    // shader the GPU can reject hidden fragments before shading them, which is most of the cost)
     if (v_pos.z < clip_z) discard;
     // see the player: a cut-away of the roof over them, and a narrow tunnel through whatever stands
     // between the camera and them close by (walls, trunks); both only near the player
@@ -310,13 +313,16 @@ void main() {
         float t = dot(v_pos - eye, seg) / dot(seg, seg);
         if (t > 0.0 && t < 0.97 && distance(v_pos, eye + seg * t) < 1.1) discard;
     }
+#endif
     vec3 n = normalize(v_normal);
     vec3 base = v_color;
     bool plant = (v_material >= 15 && v_material <= 17) || v_material == 20 || v_material == 21;   // cut-outs
     if (v_material > 0 && water < 0.5 && (plant || distance(v_pos, eye) < detail_dist)) {
         vec3 cell = floor(v_pos - n * 0.5);
         vec4 sf = surface(v_material, v_color, v_uv, cell, n);
+#ifndef OPAQUE_ONLY
         if (sf.a < 0.5) discard;
+#endif
         base = sf.rgb;
     }
     vec3 albedo = pow(base * v_ao, vec3(2.2));            // colours and AO into linear light
@@ -689,7 +695,11 @@ FACES = (
 
 class Canvas:
     """The subset of SDL's renderer/texture API the UI code uses, drawing onto a
-    transparent pygame surface instead. Lets chat.py and the HUD stay as they were."""
+    transparent pygame surface instead. Lets chat.py and the HUD stay as they were.
+
+    It keeps track of the area drawn on (`drawn`), so a frame clears and uploads only that and
+    what the frame before drew, not the whole screen. Code that draws on .surface directly
+    reports where with mark()."""
 
     def __init__(self, pygame, size):
         self.pg = pygame
@@ -722,26 +732,41 @@ class Canvas:
                 # set_alpha(None) would switch blending off: the text's clear pixels would then
                 # overwrite the box under it and punch a see-through hole around the letters
                 surf.set_alpha(self.alpha)
-                canvas.surface.blit(surf, dst.topleft)
+                canvas.mark(canvas.surface.blit(surf, dst.topleft))
 
         self.Texture = Texture
 
     def resize(self, size):
         self.surface = self.pg.Surface(size, self.pg.SRCALPHA)
+        self.drawn = self.surface.get_rect()     # this frame's drawing so far
+        self.cleared = self.surface.get_rect()   # what clear_canvas() wiped at the start of it
 
     def get_viewport(self):
         return self.surface.get_rect()
 
+    def mark(self, rect):
+        rect = self.pg.Rect(rect).clip(self.surface.get_rect())
+        if rect.w and rect.h:
+            self.drawn = rect if self.drawn is None else self.drawn.union(rect)
+
+    def changed(self):
+        """The area that differs from the previous frame's canvas (None: nothing)."""
+        if self.drawn is None:
+            return self.cleared
+        return self.drawn if self.cleared is None else self.drawn.union(self.cleared)
+
     def clear_canvas(self):
-        self.surface.fill((0, 0, 0, 0))
+        if self.drawn is not None:
+            self.surface.fill((0, 0, 0, 0), self.drawn)
+        self.cleared, self.drawn = self.drawn, None
 
     def fill_rect(self, rect):
         color = tuple(self.draw_color) + ((255,) if len(self.draw_color) == 3 else ())
-        self.surface.fill(color, self.pg.Rect(rect))
+        self.mark(self.surface.fill(color, self.pg.Rect(rect)))
 
     def draw_rect(self, rect):
         color = tuple(self.draw_color) + ((255,) if len(self.draw_color) == 3 else ())
-        self.pg.draw.rect(self.surface, color, self.pg.Rect(rect), 1)
+        self.mark(self.pg.draw.rect(self.surface, color, self.pg.Rect(rect), 1))
 
 
 def quads_to_buffers(corners, colors, normals, ao, materials):
@@ -754,7 +779,14 @@ def quads_to_buffers(corners, colors, normals, ao, materials):
     vmat = np.broadcast_to(np.asarray(materials, dtype=np.float32)[:, None, None], (n, 4, 1))
     verts = np.concatenate([corners, vcol, vnorm, uv, ao[:, :, None], vmat], 2).astype(np.float32)
     flip = (ao[:, 0] + ao[:, 2]) < (ao[:, 1] + ao[:, 3])
-    pattern = np.where(flip[:, None], np.array([1, 2, 3, 1, 3, 0]), np.array([0, 1, 2, 0, 2, 3]))
+    # every face wound clockwise seen from outside (FACES mixes both once y is flipped), so the
+    # backs of faces can be culled; faces with no outward normal (plants) are left as they are
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    ccw = (cross * normals).sum(1) > 0
+    flip, ccw = flip[:, None], ccw[:, None]
+    pattern = np.select([flip & ccw, flip, ccw],
+                        [np.array([1, 3, 2, 1, 0, 3]), np.array([1, 2, 3, 1, 3, 0]), np.array([0, 2, 1, 0, 3, 2])],
+                        np.array([0, 1, 2, 0, 2, 3]))
     idx = (np.arange(n, dtype=np.uint32)[:, None] * 4 + pattern.astype(np.uint32)).ravel()
     return verts.tobytes(), idx.astype(np.uint32).tobytes()
 
@@ -894,6 +926,31 @@ def model_vertices(char, style, color, highlight=False):
     return models_vertices([char], style, [color], [highlight])
 
 
+class _Uniforms:
+    """prog["name"].value = v / .write(b) on several programs at once. A program the compiler
+    stripped the uniform from (the opaque build has no cut-away) skips it."""
+
+    def __init__(self, *progs):
+        self.progs = progs
+
+    def __getitem__(self, name):
+        members = [m for m in (p.get(name, None) for p in self.progs) if m is not None]
+        return _Uniform(members)
+
+
+class _Uniform:
+    def __init__(self, members):
+        object.__setattr__(self, "members", members)
+
+    def __setattr__(self, attr, value):
+        for m in self.members:
+            setattr(m, attr, value)
+
+    def write(self, data):
+        for m in self.members:
+            m.write(data)
+
+
 class Renderer3D:
     def __init__(self, world, size):
         self.world = world
@@ -901,6 +958,9 @@ class Renderer3D:
         self.ctx.enable(moderngl.BLEND)
         self.samples = self.ctx.screen.samples if hasattr(self.ctx.screen, "samples") else 0
         self.world_prog = self.ctx.program(vertex_shader=WORLD_VS, fragment_shader=WORLD_FS)
+        self.opaque_prog = self.ctx.program(
+            vertex_shader=WORLD_VS, fragment_shader=WORLD_FS.replace("#version 330", "#version 330\n#define OPAQUE_ONLY", 1))
+        self.world_uniforms = _Uniforms(self.world_prog, self.opaque_prog)
         self.flat_prog = self.ctx.program(vertex_shader=FLAT_VS, fragment_shader=FLAT_FS)
         self.overlay_prog = self.ctx.program(vertex_shader=OVERLAY_VS, fragment_shader=OVERLAY_FS)
         self.shadow_prog = self.ctx.program(vertex_shader=SHADOW_VS, fragment_shader=SHADOW_FS)
@@ -1030,9 +1090,8 @@ class Renderer3D:
 
         old = self.chunks.pop((cx, cy), None)
         if old:
-            for res in old:
-                if res is not None:
-                    res.release()
+            for res in sorted((r for r in old if r is not None), key=lambda r: not isinstance(r, moderngl.VertexArray)):
+                res.release()
         resources = [None] * 7
         if corners_l:
             verts, idx = quads_to_buffers(np.concatenate(corners_l), np.concatenate(colors_l).astype(np.float32),
@@ -1105,6 +1164,8 @@ class Renderer3D:
                           pvbo, pibo]
         else:
             resources += [None, None, None]
+        resources.append(self.ctx.vertex_array(self.opaque_prog, [(resources[2], VERTEX_FORMAT, *VERTEX_NAMES)],
+                                               resources[3]) if resources[2] else None)
         self.chunks[(cx, cy)] = tuple(resources)
 
     def visible_chunks(self, matrix, near=None, within=None):
@@ -1127,6 +1188,26 @@ class Renderer3D:
         if near is not None:
             out |= np.hypot(self._centres[:, 0] - near[0], self._centres[:, 1] - near[1]) > within + CHUNK
         return [self.chunks[k] for k, o in zip(keys, out) if not o]
+
+    def chunks_front_to_back(self, matrix):
+        """Visible chunks, nearest first (so the depth test throws away what is behind them before
+        it is shaded), each with whether it lies clear of the player's cut-away and tunnel."""
+        visible = self.visible_chunks(matrix)
+        ex, ey = self.eye[0], -self.eye[1]
+        fx, fy = self.focus[0], -self.focus[1]
+        reach = max(self.CUT_RADIUS, self.TUNNEL) + 1.0
+        out = []
+        for (cx, cy), res in self._keyed(visible):
+            x1, y1 = min(cx + CHUNK, GRID_W), min(cy + CHUNK, GRID_H)
+            dx, dy = max(cx - fx, 0.0, fx - x1), max(cy - fy, 0.0, fy - y1)
+            far = dx * dx + dy * dy > reach * reach
+            out.append(((cx + CHUNK / 2 - ex) ** 2 + (cy + CHUNK / 2 - ey) ** 2, far, res))
+        out.sort(key=lambda t: t[0])
+        return [(far, res) for _, far, res in out]
+
+    def _keyed(self, resources):
+        index = {id(res): key for key, res in self.chunks.items()}
+        return [(index[id(res)], res) for res in resources]
 
     def sync_world(self):
         """Rebuild the chunks touched by world edits since the last frame."""
@@ -1441,7 +1522,8 @@ class Renderer3D:
             sv.release()
 
         sky = self.sky
-        prog = self.world_prog
+        prog = self.world_uniforms
+        on_screen = self.chunks_front_to_back(self.mvp)
         prog["light_mvp"].write(light_mvp)
         prog["sun"].value = tuple(sky["light_dir"])
         prog["sun_color"].value = sky["sun_color"]
@@ -1460,26 +1542,33 @@ class Renderer3D:
         prog["shadow_map"].value = 1
 
         # 2. the mirror image for the water: the world above the surface, flipped about it
+        # (only when there is water on screen: otherwise nothing would show it)
         if self.refl_fbo is None:
             self.make_reflection_target()
+        any_water = any(res[4] for _, res in on_screen)
         surface = SEA_LEVEL - 0.12
         mirror = np.identity(4)
         mirror[2, 2], mirror[2, 3] = -1.0, 2 * surface
         mvp_r = self.mvp @ mirror
         eye_r = (self.eye[0], self.eye[1], 2 * surface - self.eye[2])
-        self.refl_fbo.use()
-        self.refl_fbo.clear(*sky["horizon"], depth=1.0)
-        ctx.disable(moderngl.DEPTH_TEST)
-        ctx.disable(moderngl.BLEND)
-        self.draw_sky(np.linalg.inv(mvp_r), eye_r)
-        ctx.enable(moderngl.DEPTH_TEST)
-        prog["mvp"].write(mvp_r.T.astype(np.float32).tobytes())
-        prog["eye"].value = eye_r
-        prog["clip_z"].value = surface
-        prog["detail_dist"].value = 0.0
-        for res in self.visible_chunks(mvp_r, near=(self.focus[0], -self.focus[1]), within=100.0):
-            if res[0]:
-                res[0].render()
+        if any_water:
+            self.refl_fbo.use()
+            self.refl_fbo.clear(*sky["horizon"], depth=1.0)
+            ctx.disable(moderngl.DEPTH_TEST)
+            ctx.disable(moderngl.BLEND)
+            self.draw_sky(np.linalg.inv(mvp_r), eye_r)
+            ctx.enable(moderngl.DEPTH_TEST)
+            prog["mvp"].write(mvp_r.T.astype(np.float32).tobytes())
+            prog["eye"].value = eye_r
+            prog["clip_z"].value = surface
+            prog["detail_dist"].value = 0.0
+            ctx.enable(moderngl.CULL_FACE)
+            ctx.front_face = "ccw"          # the mirror turns every face around
+            for res in self.visible_chunks(mvp_r, near=(self.focus[0], -self.focus[1]), within=100.0):
+                if res[0]:
+                    res[0].render()
+            ctx.front_face = "cw"
+            ctx.disable(moderngl.CULL_FACE)
         prog["clip_z"].value = -1000.0
         prog["detail_dist"].value = 70.0
         prog["cut_z"].value, prog["cut_radius"].value, prog["tunnel"].value = self.cut, self.CUT_RADIUS, self.TUNNEL
@@ -1497,10 +1586,16 @@ class Renderer3D:
         prog["screen"].value = (float(self.size[0]), float(self.size[1]))
         prog["eye"].value = tuple(self.eye)
         prog["grid"].value = 1.0 if show_grid else 0.0
-        on_screen = self.visible_chunks(self.mvp)
-        for res in on_screen:
-            if res[0]:
-                res[0].render()
+        # solid terrain nearest first, with the backs of faces culled; chunks clear of the player
+        # use the build without discards, so hidden fragments are rejected before they are shaded
+        ctx.enable(moderngl.CULL_FACE)
+        ctx.front_face = "cw"
+        for far, res in on_screen:
+            vao = res[10] if far else res[0]
+            if vao:
+                vao.render()
+        ctx.disable(moderngl.CULL_FACE)
+        for _, res in on_screen:           # plants, glass and doors: both sides
             if res[7]:
                 res[7].render()
 
@@ -1523,7 +1618,7 @@ class Renderer3D:
             sil.release()
             ctx.disable(moderngl.BLEND)
             prog["grid"].value = 0.0
-            vao = ctx.vertex_array(prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)])
+            vao = ctx.vertex_array(self.world_prog, [(vbo, VERTEX_FORMAT, *VERTEX_NAMES)])
             vao.render()
             vao.release()
             vbo.release()
@@ -1550,7 +1645,7 @@ class Renderer3D:
         ctx.screen.depth_mask = False
         prog["water"].value = 1.0
         prog["grid"].value = 0.0
-        for res in on_screen:
+        for _, res in on_screen:
             if res[4]:
                 res[4].render()
         prog["water"].value = 0.0
@@ -1614,7 +1709,8 @@ class Renderer3D:
         ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
         surf = canvas.surface
         size = surf.get_size()
-        if self.overlay_tex is None or self.overlay_tex.size != size:
+        fresh = self.overlay_tex is None or self.overlay_tex.size != size
+        if fresh:
             if self.overlay_tex:
                 self.overlay_tex.release()
             self.overlay_tex = ctx.texture(size, 4)
@@ -1623,7 +1719,19 @@ class Renderer3D:
             # output channel R/G/B/A <- the byte (texture component) that holds it
             byte = {0xFF << (8 * i): "RGBA"[i] for i in range(4)}
             self.overlay_tex.swizzle = "".join(byte[m] for m in surf.get_masks())
-        self.overlay_tex.write(surf.get_view("2"))
-        self.overlay_tex.use(0)
-        self.overlay_prog["tex"].value = 0
-        self.overlay_vao.render(moderngl.TRIANGLE_STRIP)
+        # upload only the part of the canvas that changed since the last frame (the chat, labels and
+        # item bar are a small part of the screen), and draw the overlay only where there is UI
+        changed = surf.get_rect() if fresh else canvas.changed()
+        if changed is not None:
+            pitch = surf.get_pitch()
+            rows = np.frombuffer(surf.get_buffer(), dtype=np.uint8).reshape(size[1], pitch)
+            part = rows[changed.top:changed.bottom, changed.left * 4:changed.right * 4]
+            self.overlay_tex.write(np.ascontiguousarray(part), viewport=(changed.x, changed.y, changed.w, changed.h))
+            del rows, part   # they hold a lock on the canvas, which the next frame draws on
+        if canvas.drawn is not None:
+            d = canvas.drawn
+            ctx.scissor = (d.x, size[1] - d.bottom, d.w, d.h)     # GL counts rows from the bottom
+            self.overlay_tex.use(0)
+            self.overlay_prog["tex"].value = 0
+            self.overlay_vao.render(moderngl.TRIANGLE_STRIP)
+            ctx.scissor = None
