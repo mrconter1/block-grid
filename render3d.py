@@ -719,7 +719,9 @@ class Canvas:
                 dst = pygame.Rect(dst)
                 if dst.size != surf.get_size():
                     surf = pygame.transform.scale(surf, dst.size)
-                surf.set_alpha(self.alpha if self.alpha < 255 else None)
+                # set_alpha(None) would switch blending off: the text's clear pixels would then
+                # overwrite the box under it and punch a see-through hole around the letters
+                surf.set_alpha(self.alpha)
                 canvas.surface.blit(surf, dst.topleft)
 
         self.Texture = Texture
