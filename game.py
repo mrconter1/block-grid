@@ -46,7 +46,7 @@ from world import (AIR, CHEST, CRAFTING_TABLE, PLANTS, CHAR_HEIGHT, CHAR_SIZE, G
 
 REACH = 5.0  # blocks; how far away the player can pick up and place
 PLACE_INTERVAL = 1 / 3  # agents place at most 3 blocks a second
-PLAYER_NAME = "Rasmus"
+PLAYER_NAME = os.environ.get("BLOCK_GRID_PLAYER") or "Rasmus"   # your name in the world and the chat
 PLAYER_COLOR = (235, 70, 60)
 # the agents: name, colour, where they start relative to the middle of the world
 AGENTS = [("Claude", (90, 150, 255), 3.5, 0.5), ("Ember", (240, 150, 60), -2.5, 2.5),

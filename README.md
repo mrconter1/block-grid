@@ -37,6 +37,7 @@ Options:
 |---|---|
 | `BLOCK_GRID_MODEL` in `.env` | which model the agents use (default `anthropic/claude-opus-5.5`; `anthropic/claude-sonnet-5.5` is faster and cheaper per call) |
 | `BLOCK_GRID_AGENTS` | how many agents live in the world (default all five; `2` keeps the first two) |
+| `BLOCK_GRID_PLAYER` | your name in the world and the chat (default `Rasmus`); set it in the shell, it is read before `.env` is loaded |
 | `BLOCK_GRID_CHECKIN` | seconds between an agent's check-ins (default 5, 0 = only on events) |
 | `BLOCK_GRID_REASONING` | hidden reasoning effort (default `medium`) |
 | `--seed N` | reproduces a world |
